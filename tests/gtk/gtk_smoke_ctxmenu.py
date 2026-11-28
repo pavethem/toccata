@@ -77,6 +77,20 @@ def main():
         run("Add to Queue")
         yield 600
         report.append(("Add to Queue from the menu", list(QUEUE)))
+        # Open in File Manager: the launcher is replaced, the chosen folder recorded
+        launched = []
+        win._launch_folder = lambda folder: launched.append(os.path.relpath(folder, MUSIC))
+        win._album_menu(debut, 10, 10)
+        run("Open in File Manager")
+        yield 200
+        report.append(("album Open in File Manager", launched[-1:]))
+        real_dir = win.music_dir
+        win.music_dir = os.path.join(_TMP, "not-mounted")
+        win._album_menu(debut, 10, 10)
+        report.append(("music folder missing: entry hidden", "Open in File Manager" not in labels()))
+        win.music_dir = real_dir
+        win.music_probe.check(real_dir)
+        yield 300
         # Search Cover Online, with the network replaced by canned answers
         from toccata import coversearch
         good = coversearch.Candidate("Deezer", "Band", "Debut", "thumb://ok", "full://ok", "1000 px")
@@ -204,6 +218,10 @@ def main():
             run("Add to Queue")
             yield 800
             report.append(("artist Add to Queue", QUEUE[-3:]))
+            win._artist_menu(label, 5, 5)
+            run("Open in File Manager")
+            yield 800
+            report.append(("artist Open in File Manager", launched[-1:]))
         # Albums view tile menu: its covers come from the same folder
         win.views.set_visible_child_name("albums")
         yield 2500
@@ -212,6 +230,9 @@ def main():
         if tile_item is not None and tile_item.tile is not None:
             win._album_tile_menu(tile_item.tile, 5, 5)
             report.append(("album tile menu", labels(), "tile cover", tile_item.tile.thumb.get_visible_child_name()))
+            run("Open in File Manager")
+            yield 800
+            report.append(("tile Open in File Manager", launched[-1:]))
         else:
             report.append(("album tile for Debut not on screen", win.albums_store.get_n_items()))
         # every menu gets its full natural size, also on a plain label (artist row)

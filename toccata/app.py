@@ -20,6 +20,7 @@ from .infoview import InfoView  # noqa: E402
 from .connection import ChangeBatcher, IdleWatcher, call_with_reconnect  # noqa: E402
 from .covers import (CoverFetcher, CoverWriteError, album_folders, cover_extension, cover_fit_rect,  # noqa: E402
                      existing_covers, preview_size, write_cover)
+from .folders import FolderProbe, folder_to_open  # noqa: E402
 from .dnd import drag_label, insert_index, line_y, plan_moves, tracks_label  # noqa: E402
 from .layout import UserDragFilter, WindowMemory, divider_key, divider_position  # noqa: E402
 from .library import (UNKNOWN, LibraryFetcher, fetch_db_stamp, fetch_genres, int_prefix, parse_genres, parse_prefixes,  # noqa: E402
@@ -2320,6 +2321,7 @@ class SearchPage:
         entries = self._track_menu_entries(lambda fn: fn(tracks))
         entries[4:4] = [("Show in Artists", lambda: self._search_show("artists", tracks)),
                         ("Show in Albums", lambda: self._search_show("albums", tracks))]
+        entries += self._open_folder_entry(lambda fn: fn(tracks), True)
         _context_menu(row, x, y, entries)
 
     def _search_activate(self, song):  # double click / Enter: add to the queue
@@ -2396,9 +2398,10 @@ class _PlaylistGrouping:
         """A header's hover Add button: append this album to the queue."""
         self.w.add_tracks(self._group_tracks(group), group.title or None)
 
-    def header_menu(self, group, _widget, _x, _y):
-        """Right-click on a playlist album header: selects the album (no menu yet)."""
+    def header_menu(self, group, widget, x, y):
+        """Right-click on a playlist album header: selects the album, menu for it."""
         self.select_group(group)
+        self.w._show_pl_song_menu(list(range(group.start, group.end)), widget, x, y)
 
     def drag_group(self, group):
         if group is None:
@@ -2454,7 +2457,8 @@ class PlaylistsPage:
         filtered = Gtk.FilterListModel(model=self.pl_store, filter=self._pl_filter)
         songs_view = make_song_list(filtered, self._pl_activate, self._pl_edit_row,
                                     [("list-remove-symbolic", "Remove from playlist", self._pl_remove_row)],
-                                    multi=True, on_drag=self._drag_pl_songs, header_owner=self._plg)
+                                    multi=True, on_drag=self._drag_pl_songs, header_owner=self._plg,
+                                    on_menu=self._pl_song_menu)
         self.pl_songs_view = songs_view
         self.pl_songs_sel = songs_view.get_model()
         self._pl_fixing_selection = False
@@ -2526,6 +2530,7 @@ class PlaylistsPage:
         src = DragSource(actions=Gdk.DragAction.COPY)
         src.connect("prepare", lambda _s, _x, _y, lbl=label: self._drag_playlist(lbl.playlist))
         label.add_controller(src)
+        _right_click(label, lambda x, y, lbl=label: self._playlist_menu(lbl, x, y))
         item.set_child(label)
 
     def _bind_playlist_row(self, _factory, item):
@@ -2766,21 +2771,70 @@ class PlaylistsPage:
         positions = self._pl_selected_positions()
         if positions:
             self.add_tracks([self._pl_songs[p] for p in positions])
-        elif self._pl_name and self.change_queue(lambda: self.client.load_playlist(self._pl_name) or True):
-            self.show_toast(f"Added “{self._pl_name}”")
+        elif self._pl_name:
+            self._pl_queue_playlist(self._pl_name)
 
     def _pl_play(self):
         positions = self._pl_selected_positions()
         if positions:
             self.play_tracks([self._pl_songs[p] for p in positions])
         elif self._pl_name:
-            name = self._pl_name
-            self.change_queue(lambda: (self.client.clear(), self.client.load_playlist(name), self.client.play()))
+            self._pl_queue_playlist(self._pl_name, play=True)
 
-    def _pl_remove(self, positions, done_text=None):
-        if not positions or self._pl_name is None:
+    def _pl_queue_playlist(self, name, play=False):
+        """The whole stored playlist: appended, or (play) replacing the queue and playing."""
+        if play:
+            self.change_queue(lambda: (self.client.clear(), self.client.load_playlist(name), self.client.play()))
+        elif self.change_queue(lambda: self.client.load_playlist(name) or True):
+            self.show_toast(f"Added “{name}”")
+
+    # -- right-click menus of the Playlists view -------------------------------------------
+    def _playlist_menu(self, label, x, y):
+        """Right-click on a playlist name: a menu for the whole of it. It does not show
+        (load) that playlist: loading a big one delayed the menu (user report 2026-11-28)."""
+        name = label.playlist
+        if not name:
             return
-        name = self._pl_name
+        _context_menu(label, x, y, [
+            ("Add to Queue", lambda: self._pl_queue_playlist(name)),
+            ("Play", lambda: self._pl_queue_playlist(name, play=True)),
+            None,
+            ("Rename\u2026", lambda: self._pl_rename(name)),
+            ("Remove Duplicates", lambda: self._pl_dedupe(name)),
+            ("Remove Invalid Tracks", lambda: self._pl_remove_invalid(name)),
+            None,
+            ("Delete Playlist\u2026", lambda: self._pl_delete(name))])
+
+    def _pl_song_menu(self, song, row, x, y):
+        """Right-click on a playlist track: the selection (a right-click outside it
+        selects that row first)."""
+        if not self._pl_positions_of(song):
+            return
+        if self._pl_positions_of(song)[0] not in self._pl_selected_positions():
+            i = self._pl_row_index(song)
+            if i is not None:
+                _select_like_click(self.pl_songs_view, i)
+        self._show_pl_song_menu(self._pl_rows_for(song), row, x, y)
+
+    def _show_pl_song_menu(self, positions, widget, x, y):
+        songs = self._pl_songs
+        tracks = [songs[p] for p in positions if 0 <= p < len(songs)]
+        if not tracks:
+            return
+        entries = self._track_menu_entries(lambda fn: fn(tracks))
+        entries[4:4] = [("Show in Artists", lambda: self.show_song_in_artists(tracks[0])),
+                        ("Show in Albums", lambda: self.show_song_in_albums(tracks[0]))]
+        entries += self._open_folder_entry(lambda fn: fn(tracks), True)
+        n, name = len(tracks), self._pl_name
+        entries += [None, (f"Remove {n} from Playlist" if n > 1 else "Remove from Playlist",
+                           lambda: self._pl_name == name and self._pl_remove(list(positions)))]
+        _context_menu(widget, x, y, entries)
+
+    def _pl_remove(self, positions, done_text=None, name=None):
+        """Remove these positions from playlist `name` (default: the one shown)."""
+        name = name if name is not None else self._pl_name
+        if not positions or name is None:
+            return
         if self.safe(lambda: self.client.playlist_delete(name, positions) or True):
             if done_text:
                 self.show_toast(done_text)
@@ -2792,33 +2846,43 @@ class PlaylistsPage:
     def _pl_remove_selected(self):
         self._pl_remove(self._pl_selected_positions())
 
-    def _pl_dedupe(self):
-        positions = pllib.duplicate_positions(self._pl_songs)
-        if not positions:
-            self.show_toast("No duplicates found")
-            return
-        n = len(positions)
-        self._pl_remove(positions, f"Removed {n} duplicate{'s' if n != 1 else ''}")
+    def _pl_dedupe(self, name=None):
+        self._pl_clean(name, pllib.duplicate_positions, "duplicate")
 
-    def _pl_remove_invalid(self):
-        positions = pllib.invalid_positions(self._pl_songs)
-        if not positions:
-            self.show_toast("No invalid tracks found")
+    def _pl_remove_invalid(self, name=None):
+        self._pl_clean(name, pllib.invalid_positions, "invalid track")
+
+    def _pl_clean(self, name, find, what):
+        """Remove the tracks find(songs) picks from playlist `name` (default: the one
+        shown). Another playlist's tracks are fetched in the background first."""
+        def go(songs):
+            positions = find(songs)
+            if not positions:
+                self.show_toast(f"No {what}s found")
+                return
+            n = len(positions)
+            self._pl_remove(positions, f"Removed {n} {what}{'s' if n != 1 else ''}", target)
+        target = name if name is not None else self._pl_name
+        if target is None:
             return
-        n = len(positions)
-        self._pl_remove(positions, f"Removed {n} invalid track{'s' if n != 1 else ''}")
+        if target == self._pl_name:
+            go(self._pl_songs)
+        else:
+            self.search_fetcher.run(lambda client: client.listplaylistinfo(target),
+                                    lambda songs, err: self.show_toast(describe_error(err, *self.cfg[:2]))
+                                    if err is not None else go(songs or []))
 
     def _playlist_names(self):
         return [n for n, _ in self._playlists]
 
-    def _pl_rename(self):
-        old = self._pl_name
+    def _pl_rename(self, old=None):
+        old = old if old is not None else self._pl_name
         if old is None:
             return
 
         def rename(new):
             def go():
-                if self.safe(lambda: self.client.rename_playlist(old, new) or True):
+                if self.safe(lambda: self.client.rename_playlist(old, new) or True) and self._pl_name == old:
                     self._pl_name = new
                 self.refresh_playlists()
             if pllib.is_overwrite(new, self._playlist_names(), current=old):
@@ -2829,14 +2893,15 @@ class PlaylistsPage:
         _ask_name(self, "Rename Playlist", "Enter new name for playlist:", old, "Rename", rename,
                   problem=lambda n: pllib.name_problem(n, current=old))
 
-    def _pl_delete(self):
-        name = self._pl_name
+    def _pl_delete(self, name=None):
+        name = name if name is not None else self._pl_name
         if name is None:
             return
 
         def go():
             self.safe(lambda: self.client.delete_playlist(name) or True)
-            self._pl_name = None
+            if self._pl_name == name:
+                self._pl_name = None
             self.refresh_playlists()
         _confirm(self, "Delete Playlist?", f"“{name}” will be removed. This cannot be undone.",
                  "Delete", go)
@@ -3150,7 +3215,8 @@ class AlbumsPage:
             ("Show in Artists", lambda: self._albums_act("locate")),
             None,
             ("Set Cover\u2026", lambda: self._albums_act("cover-online", [pos])),
-            ("Edit Tags\u2026", lambda: self._albums_act("edit"))])
+            ("Edit Tags\u2026", lambda: self._albums_act("edit"))]
+            + self._open_folder_entry(lambda fn: self._albums_act("folder"), False))
 
     def _albums_sort_key(self):
         return albumslib.SORTS[self.albums_sort.get_selected()][0]
@@ -3437,6 +3503,8 @@ class AlbumsPage:
                 self.edit_tracks(tracks)
             elif how == "cover-online":
                 self.search_cover_online(tracks, entries[0].album)
+            elif how == "folder":
+                self.open_folder(tracks, len(entries) == 1)
         self.album_fetcher.run(fetch, done)
 
     def _drag_albums(self, item):
@@ -3608,6 +3676,10 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self.cfg = self.eff.connection()
         self.partition = self.eff.partition or None  # MPD partition this window works in
         self.music_dir = self.eff.music_dir or None
+        # never stat the music folder on the UI thread (autofs/NFS can block, see FolderProbe)
+        self.music_probe = FolderProbe(lambda fn: GLib.idle_add(lambda: (fn(), False)[1]),
+                                       lambda fn: threading.Thread(target=fn, daemon=True).start())
+        self.music_probe.check(self.music_dir)
 
     def _new_cover_loader(self):
         """List covers (albums, queue headers): thumbnails, cached on disk."""
@@ -4125,11 +4197,12 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
     def refresh_music_dir(self):
         if self.eff.music_dir:
             self.music_dir = self.eff.music_dir
-            return
-        try:
-            self.music_dir = self.client.music_directory() if self.client.connected else None
-        except (OSError, MPDError):
-            self.music_dir = None
+        else:
+            try:
+                self.music_dir = self.client.music_directory() if self.client.connected else None
+            except (OSError, MPDError):
+                self.music_dir = None
+        self.music_probe.check(self.music_dir)
 
     def _apply_saved_replaygain(self):
         """MPD resets replay gain on restart, so optionally set it on every connect."""
@@ -4929,7 +5002,8 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         name = label.artist
         if not name:
             return
-        _context_menu(label, x, y, self._track_menu_entries(lambda fn: self._with_artist_tracks(name, fn), name))
+        get_tracks = lambda fn: self._with_artist_tracks(name, fn)  # noqa: E731
+        _context_menu(label, x, y, self._track_menu_entries(get_tracks, name) + self._open_folder_entry(get_tracks, False))
 
     def _album_menu(self, row, x, y):
         if row not in self._sel_albums:
@@ -4938,6 +5012,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         entries = self._track_menu_entries(lambda fn: fn(tracks),
                                            row.album.title if len(self._sel_albums) <= 1 else None)
         entries.insert(4, ("Set Cover\u2026", lambda: self.search_cover_online(row.album.tracks, row.album.title)))
+        entries += self._open_folder_entry(lambda fn: fn(tracks), len(self._sel_albums) <= 1)
         _context_menu(row.header or row, x, y, entries)
 
     def _track_row_menu(self, row, x, y):
@@ -4945,6 +5020,40 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             self.track_click(row, 1)
         tracks = self._selected_album_tracks() or [row.track]
         _context_menu(row, x, y, self._track_menu_entries(lambda fn: fn(tracks)))
+
+    # -- Open in File Manager ----------------------------------------------------------------
+    def _open_folder_entry(self, get_tracks, album):
+        """The "Open in File Manager" menu entry, only if the music folder is readable here."""
+        if not self._music_dir_available():
+            return []
+        return [("Open in File Manager", lambda: get_tracks(lambda tracks: self.open_folder(tracks, album)))]
+
+    def _music_dir_available(self):
+        """Known to exist (answer of the background check; never stats here)."""
+        return self.music_probe.available(self.music_dir)
+
+    def open_folder(self, tracks, album=False):
+        """Show the folder of these tracks (one album, or an artist / several albums)
+        in the file manager. The folder is looked up in the background (it stats)."""
+        music_dir, uris = self.music_dir, [t["file"] for t in tracks if t.get("file")]
+
+        def found(folder):
+            if folder is None:
+                self.show_toast("The folder is not in the music folder")
+            else:
+                self._launch_folder(folder)
+            return False
+        threading.Thread(target=lambda: GLib.idle_add(found, folder_to_open(music_dir, uris, album)),
+                         daemon=True).start()
+
+    def _launch_folder(self, folder):
+        def done(launcher, result):
+            try:
+                launcher.launch_finish(result)
+            except GLib.Error as e:
+                if not e.matches(Gtk.dialog_error_quark(), Gtk.DialogError.DISMISSED):
+                    self.show_toast(f"Could not open the folder: {e.message}")
+        Gtk.FileLauncher.new(Gio.File.new_for_path(folder)).launch(self, None, done)
 
     # -- Set Cover... -----------------------------------------------------------------------
     def set_cover(self, tracks, title):
@@ -5244,6 +5353,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             ("Show in Artists", lambda: self.show_song_in_artists(first.data)),
             ("Show in Albums", lambda: self.show_song_in_albums(first.data)),
             ("Add to Playlist\u2026", lambda: self.add_to_playlist([s.data for s in songs])),
+            *self._open_folder_entry(lambda fn: fn([s.data for s in songs]), True),
             None,
             (f"Remove {what}" if n > 1 else "Remove", lambda: self.remove_songs(songs))])
 
