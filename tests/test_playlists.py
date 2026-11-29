@@ -2,11 +2,20 @@ import unittest
 
 from toccata.mpd_client import CommandError, MPDClient
 from toccata.playlists import (duplicate_positions, invalid_positions, is_invalid, is_overwrite,
-                                   name_problem, sorted_playlists, total_duration)
+                                   name_problem, shown_playlist, sorted_playlists, total_duration)
 from tests import search_mock
 
 
 class TestRules(unittest.TestCase):
+    def test_shown_playlist(self):
+        names = ["A", "B", "C"]
+        self.assertEqual(shown_playlist(names, "C", "B"), "C")      # the one shown now wins
+        self.assertEqual(shown_playlist(names, None, "B"), "B")     # start: the remembered one
+        self.assertEqual(shown_playlist(names, "gone", "B"), "B")   # deleted: the remembered one
+        self.assertEqual(shown_playlist(names, None, "gone"), "A")  # remembered one deleted: the first
+        self.assertEqual(shown_playlist(names, None, ""), "A")
+        self.assertIsNone(shown_playlist([], None, "B"))
+
     def test_duplicates_keep_the_first(self):
         a = dict(file="a", artist="X", album="A", title="T", track="1")
         b = dict(file="b", artist="X", album="A", title="U", track="2")

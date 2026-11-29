@@ -12,6 +12,16 @@ def sorted_playlists(entries):
     return sorted(entries, key=lambda e: collate_key(e[0]))
 
 
+def shown_playlist(names, current, remembered):
+    """Which playlist the Playlists view shows after its list was (re)loaded:
+    the one shown now if it still exists, else the one remembered from the last
+    run, else the first; None if there are none."""
+    for name in (current, remembered):
+        if name and name in names:
+            return name
+    return names[0] if names else None
+
+
 def name_problem(name, existing=(), current=None):
     """Why `name` cannot be used for a playlist, or None if it can.
     `existing` names are not a problem here (the caller asks to overwrite);

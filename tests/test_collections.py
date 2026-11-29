@@ -70,9 +70,9 @@ class TestCleaning(Base):
     def test_fields_are_validated_like_the_flat_settings(self):
         c, = self.clean(collections=[{"name": "A", "host": "  ", "port": 99999, "password": 5,
                                       "music_dir": "/m", "partition": "p", "last_artist": "x",
-                                      "junk": 1}]).collections
-        self.assertEqual((c.host, c.port, c.password, c.music_dir, c.partition, c.last_artist),
-                         ("localhost", 6600, "", "/m", "p", "x"))
+                                      "last_playlist": "pl", "junk": 1}]).collections
+        self.assertEqual((c.host, c.port, c.password, c.music_dir, c.partition, c.last_artist, c.last_playlist),
+                         ("localhost", 6600, "", "/m", "p", "x", "pl"))
 
     def test_names_are_stripped(self):
         self.assertEqual(self.clean(collections=[{"name": "  Home  "}]).collections[0].name, "Home")

@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.layout import UserDragFilter, WindowMemory, divider_key, divider_position
+from toccata.layout import UserDragFilter, WindowMemory, centered_scroll, divider_key, divider_position
 from toccata.settings import MAX_WINDOW, Settings
 
 
@@ -177,3 +177,20 @@ class TestDividerPerWindowState(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestCenteredScroll(unittest.TestCase):
+    def test_row_in_the_middle(self):  # 100 rows of 10 px, a 200 px view
+        self.assertEqual(centered_scroll(50, 100, 0, 1000, 200), 405)  # row 500-510, middle at 505
+
+    def test_clamped_at_both_ends(self):
+        self.assertEqual(centered_scroll(2, 100, 0, 1000, 200), 0)
+        self.assertEqual(centered_scroll(99, 100, 0, 1000, 200), 800)
+
+    def test_list_shorter_than_the_view_stays_at_the_top(self):
+        self.assertEqual(centered_scroll(3, 5, 0, 200, 200), 0)
+
+    def test_no_such_row(self):
+        self.assertIsNone(centered_scroll(5, 5, 0, 50, 20))
+        self.assertIsNone(centered_scroll(-1, 5, 0, 50, 20))
+        self.assertIsNone(centered_scroll(0, 0, 0, 0, 20))

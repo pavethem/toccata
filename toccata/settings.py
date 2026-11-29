@@ -23,7 +23,7 @@ MAX_COLLECTION_NAME = 60
 MAX_COLLECTIONS = 50
 # What a collection remembers. The flat Settings fields with these names always
 # hold the values of the *active* collection.
-COLLECTION_FIELDS = ("host", "port", "password", "music_dir", "partition", "last_artist")
+COLLECTION_FIELDS = ("host", "port", "password", "music_dir", "partition", "last_artist", "last_playlist")
 
 
 @dataclass
@@ -36,6 +36,7 @@ class Collection:
     music_dir: str = ""
     partition: str = ""     # MPD partition to use ("" = default)
     last_artist: str = ""   # shown again when this collection is opened
+    last_playlist: str = "" # the same for the Playlists view
 
 
 @dataclass
@@ -47,6 +48,7 @@ class Settings:
     replaygain: str = ""             # last mode the user chose; "" = never chosen
     apply_replaygain: bool = True    # re-apply `replaygain` on every connect
     last_artist: str = ""            # shown again on the next start
+    last_playlist: str = ""          # playlist shown in the Playlists view on the next start
     main_split: int = 0              # divider library | queue, in pixels; 0 = default
     artist_split: int = 0            # divider artists | albums, in pixels; 0 = default
     main_split_max: int = 0          # the same two while the window is maximized; 0 = use the
@@ -94,7 +96,7 @@ def _clean(data):
     port = data.get("port")
     if isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= 65535:
         s.port = port
-    for key in ("password", "music_dir", "last_artist", "partition"):
+    for key in ("password", "music_dir", "last_artist", "last_playlist", "partition"):
         v = data.get(key)
         if isinstance(v, str):
             setattr(s, key, v)

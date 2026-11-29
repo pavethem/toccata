@@ -22,6 +22,17 @@ class UserDragFilter:
         return not changed
 
 
+def centered_scroll(idx, n, lower, upper, page):
+    """Scroll value that puts row `idx` of a list of `n` equally tall rows in the
+    middle of the view (as far as the scroll range allows), or None if there is no
+    such row."""
+    if not (0 <= idx < n):
+        return None
+    row = (upper - lower) / n
+    target = lower + (idx + 0.5) * row - page / 2
+    return max(lower, min(target, upper - page))
+
+
 def divider_key(field, maximized):
     """Settings field that holds divider `field` ("main_split" / "artist_split") for
     the given window state. Maximized and windowed layouts are remembered separately,

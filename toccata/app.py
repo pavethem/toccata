@@ -22,7 +22,7 @@ from .covers import (CoverFetcher, CoverWriteError, album_folders, cover_extensi
                      existing_covers, preview_size, write_cover)
 from .folders import FolderProbe, folder_to_open  # noqa: E402
 from .dnd import drag_label, insert_index, line_y, plan_moves, tracks_label  # noqa: E402
-from .layout import UserDragFilter, WindowMemory, divider_key, divider_position  # noqa: E402
+from .layout import UserDragFilter, WindowMemory, centered_scroll, divider_key, divider_position  # noqa: E402
 from .library import (UNKNOWN, LibraryFetcher, fetch_db_stamp, fetch_genres, int_prefix, parse_genres, parse_prefixes,  # noqa: E402
                       sort_names)
 from . import playlists as pllib  # noqa: E402
@@ -2603,22 +2603,68 @@ class PlaylistsPage:
         self._pl_loaded = True
         self._playlists = pllib.sorted_playlists(entries)
         names = [n for n, _ in self._playlists]
-        keep = self._pl_name if self._pl_name in names else (names[0] if names else None)
+        keep = pllib.shown_playlist(names, self._pl_name, self.settings.last_playlist)
         self._pl_refreshing = True
         try:
             self.pl_names.splice(0, self.pl_names.get_n_items(), names)
             self.pl_sel.set_selected(names.index(keep) if keep is not None else Gtk.INVALID_LIST_POSITION)
         finally:
             self._pl_refreshing = False
+        if keep is not None and keep != self._pl_name:  # start, reconnect, rename, deleted:
+            self._center_playlist_soon()                 #   not on every playlist change
         self.pl_left.set_visible_child_name("list" if names else "empty")
         self._pl_matcher = Matcher(names)
         self._show_playlist(keep)
+
+    def _center_playlist_soon(self, tries=10):
+        """Centre the selected playlist in the list once it is shown (the list may be
+        hidden, or not laid out yet: scrolling an unallocated ListView trips a GTK
+        assertion). Like the artist list: scroll_to in one frame (brings the row to
+        an edge), centre in the next, after that layout."""
+        if self.pl_view.get_mapped() and self.pl_view.get_height() <= 0:
+            if tries > 0:  # mapped, not laid out yet
+                GLib.timeout_add(50, self._center_playlist_soon, tries - 1)
+            return False
+        if not self.pl_view.get_mapped():
+            if not getattr(self, "_pl_center_map", None):  # once it is mapped
+                def mapped(view):
+                    view.disconnect(self._pl_center_map)
+                    self._pl_center_map = None
+                    GLib.idle_add(self._center_playlist_soon)  # returns None: runs once
+                self._pl_center_map = self.pl_view.connect("map", mapped)
+            return False
+        self._pl_center_gen = gen = getattr(self, "_pl_center_gen", 0) + 1
+        steps = iter(("scroll", "centre"))
+
+        def tick(view, _clock):
+            idx, n = self.pl_sel.get_selected(), self.pl_sel.get_n_items()
+            if gen != self._pl_center_gen or idx == Gtk.INVALID_LIST_POSITION or idx >= n:
+                return GLib.SOURCE_REMOVE
+            if next(steps) == "scroll":
+                view.scroll_to(idx, Gtk.ListScrollFlags.NONE, None)
+                return GLib.SOURCE_CONTINUE
+            adj = view.get_vadjustment()
+            if adj is not None:
+                value = centered_scroll(idx, n, adj.get_lower(), adj.get_upper(), adj.get_page_size())
+                if value is not None:
+                    adj.set_value(value)
+            return GLib.SOURCE_REMOVE
+        self.pl_view.add_tick_callback(tick)
+        return False
 
     def _on_playlist_selected(self, sel, *_):
         if self._pl_refreshing:
             return
         item = sel.get_selected_item()
-        self._show_playlist(item.get_string() if item is not None else None)
+        name = item.get_string() if item is not None else None
+        if name is not None:
+            self._remember_playlist(name)  # only the user's own choices are remembered
+        self._show_playlist(name)
+
+    def _remember_playlist(self, name):
+        if name != self.settings.last_playlist:
+            self.settings.last_playlist = name
+            self._schedule_flush()
 
     def _show_playlist(self, name):
         self._pl_name = name
@@ -2884,6 +2930,7 @@ class PlaylistsPage:
             def go():
                 if self.safe(lambda: self.client.rename_playlist(old, new) or True) and self._pl_name == old:
                     self._pl_name = new
+                    self._remember_playlist(new)
                 self.refresh_playlists()
             if pllib.is_overwrite(new, self._playlist_names(), current=old):
                 _confirm(self, "Overwrite Playlist?", f"A playlist named “{new}” already exists.",

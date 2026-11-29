@@ -22,6 +22,11 @@ class TestPersistence(unittest.TestCase):
         st.save(s, self.path)
         self.assertEqual(st.load(self.path), s)
 
+    def test_last_playlist_round_trips_and_rejects_non_strings(self):
+        st.save(st.Settings(last_playlist="Road Trip"), self.path)
+        self.assertEqual(st.load(self.path).last_playlist, "Road Trip")
+        self.assertEqual(st._clean({"last_playlist": 5}).last_playlist, "")
+
     def test_last_artist_round_trips(self):
         st.save(st.Settings(last_artist="Guns N' Roses"), self.path)
         self.assertEqual(st.load(self.path).last_artist, "Guns N' Roses")
