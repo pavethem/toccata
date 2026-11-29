@@ -526,3 +526,15 @@ class LibraryFetcher:
     def shutdown(self):
         self._pool.shutdown(wait=False, cancel_futures=True)
         self._client.close()
+
+
+def merge_artists(artists):
+    """Several artists shown together (Ctrl+click in the artist list): all their
+    albums sorted by date like one artist's (user request 2026-11-29), albums
+    without a year last; on a tie the artists keep their order. One artist is
+    returned as it is."""
+    artists = list(artists)
+    if len(artists) == 1:
+        return artists[0]
+    albums = sorted((al for a in artists for al in a.albums), key=lambda al: al.sort_key[:2])
+    return Artist(", ".join(a.name for a in artists), "", albums)

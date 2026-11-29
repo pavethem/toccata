@@ -102,3 +102,34 @@ def edge_scroll(y, height, zone=32, top_speed=80):
     else:
         return 0
     return sign * max(1, min(top_speed, round(depth / 2)))
+
+
+# -- the artist list: Ctrl+click adds artists (no Shift range: user request
+# 2026-11-29, every artist is one more MPD query) ---------------------------------------
+def artist_ctrl_click(chosen, name):
+    """The chosen artists after a Ctrl+click on `name`: it is added, or removed if
+    it was chosen. The last one stays (the list always shows an artist).
+    chosen[0] is the one the list's own selection marks."""
+    if name not in chosen:
+        return list(chosen) + [name]
+    if len(chosen) == 1:
+        return list(chosen)
+    return [n for n in chosen if n != name]
+
+
+def artist_press(chosen, name, ctrl=False):
+    """What a primary-button press on artist `name` does: "toggle" (Ctrl),
+    "defer" (a plain press on one of several chosen artists: maybe the start of a
+    drag of them all; on release only that one stays) or "list" (the list's own
+    selection handles it; Shift too: no ranges)."""
+    if ctrl:
+        return "toggle"
+    if len(chosen) > 1 and name in chosen:
+        return "defer"
+    return "list"
+
+
+def in_list_order(chosen, names):
+    """The chosen artists in the order of the artist list (unknown ones last)."""
+    pos = {n: i for i, n in enumerate(names)}
+    return sorted(dict.fromkeys(chosen), key=lambda n: pos.get(n, len(pos)))

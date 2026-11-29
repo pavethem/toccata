@@ -23,7 +23,7 @@ from .covers import (CoverFetcher, CoverWriteError, album_folders, cover_extensi
 from .folders import FolderProbe, folder_to_open  # noqa: E402
 from .dnd import drag_label, insert_index, line_y, plan_moves, tracks_label  # noqa: E402
 from .layout import UserDragFilter, WindowMemory, centered_scroll, divider_key, divider_position  # noqa: E402
-from .library import (UNKNOWN, LibraryFetcher, fetch_db_stamp, fetch_genres, int_prefix, parse_genres, parse_prefixes,  # noqa: E402
+from .library import (UNKNOWN, LibraryFetcher, merge_artists, fetch_db_stamp, fetch_genres, int_prefix, parse_genres, parse_prefixes,  # noqa: E402
                       sort_names)
 from . import playlists as pllib  # noqa: E402
 from . import search as searchlib  # noqa: E402
@@ -3604,7 +3604,10 @@ class AlbumsPage:
         if i is not None:
             self._pending_album = entry.album
             self.views.set_visible_child_name("library")
-            if self.art_sel.get_selected() == i and self._shown_artist is not None:
+            if self.art_sel.get_selected() == i and self._chosen_artists:
+                self._set_chosen_artists([])  # only this artist again
+                self._load_artist(entry.artist)  # _show_artist selects the album
+            elif self.art_sel.get_selected() == i and self._shown_artist is not None:
                 self._select_pending_album()
             else:
                 self.art_sel.set_selected(i)  # loads the artist; _show_artist selects the album
@@ -3662,6 +3665,11 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self._genre = settings.genre or None  # library genre filter (None = All Genres)
         self._genres = []                     # genres offered in the filter, sorted
         self._shown_artist = None    # Artist whose albums are on screen
+        # Ctrl+click in the artist list: the artists shown together (the first is the
+        # list's own selection); [] = just the selected one
+        self._chosen_artists = []
+        self._artist_labels = []     # the artist rows' labels (to mark the chosen ones)
+        self._artist_pending = None  # plain press on one of several chosen artists: acted on at release
         self._updating_artists = False
         self._flush_scheduled = False
         self._window_memory = WindowMemory()
@@ -4726,7 +4734,10 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             return
         self.set_info_visible(False)
         self.views.set_visible_child_name("library")
-        self.art_sel.set_selected(i)
+        if self.art_sel.get_selected() == i and self._chosen_artists:
+            self.artist_click(name)  # only this artist again
+        else:
+            self.art_sel.set_selected(i)
         GLib.timeout_add(300, self._scroll_to_artist, i)
 
     def info_play_track(self, track):
@@ -5050,19 +5061,52 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         src = DragSource(actions=Gdk.DragAction.COPY)
         src.connect("prepare", lambda _s, _x, _y, lbl=label: self._drag_artist(lbl.artist))
         label.add_controller(src)
+        # Ctrl+click adds artists (no Shift ranges: each artist is one more MPD query)
+        click = Gtk.GestureClick(button=Gdk.BUTTON_PRIMARY)
+        click.connect("pressed", self._on_artist_pressed, label)
+        click.connect("released", self._on_artist_released, label)
+        label.add_controller(click)
         _right_click(label, lambda x, y, lbl=label: self._artist_menu(lbl, x, y))
         item.set_child(label)
+        self._artist_labels.append(label)
 
     # -- right-click menus (Cantata's library context menu) ------------------------------
-    def _with_artist_tracks(self, name, fn):
-        """fn(tracks) with the artist's tracks (as shown: genre filter applied)."""
-        cached = self.library_fetcher.cached(name, self._genre)
-        if cached is not None:
-            fn(cached.tracks())
-            return
-        self.library_fetcher.load_artist(
-            name, lambda artist, err: fn(artist.tracks()) if err is None
-            else self.show_toast(describe_error(err, *self.cfg[:2])), wanted=lambda: True, genre=self._genre)
+    def _with_artist_tracks(self, names, fn):
+        """fn(tracks) with these artists' tracks (as shown: genre filter applied)."""
+        self._get_artists(names, lambda artist, err: fn(artist.tracks()) if err is None
+                          else self.show_toast(describe_error(err, *self.cfg[:2])))
+
+    def _get_artists(self, names, on_done, wanted=lambda: True):
+        """on_done(artist, error): the artists (from the cache or MPD, one query each,
+        one after the other) merged into one, in the order of `names`."""
+        genre, names, got = self._genre, list(names), {}
+        failed = []
+
+        def one(name, artist, err):
+            if failed:
+                return
+            if err is not None:
+                failed.append(err)
+                on_done(None, err)
+                return
+            got[name] = artist
+            if len(got) == len(names):
+                on_done(merge_artists([got[n] for n in names]), None)
+        for name in names:
+            cached = self.library_fetcher.cached(name, genre)
+            if cached is not None:
+                one(name, cached, None)
+            else:
+                self.library_fetcher.load_artist(
+                    name, lambda artist, err, n=name: one(n, artist, err), wanted=wanted, genre=genre)
+
+    def _artists_for(self, name):
+        """The artists a drag or right-click on `name` acts on: all chosen ones if it is
+        one of them, else just it."""
+        return self._chosen_in_order() if name in self._chosen_artists else [name]
+
+    def _chosen_in_order(self):
+        return selection.in_list_order(self._chosen_artists, self._all_artists)
 
     def _track_menu_entries(self, get_tracks, name=None):
         """Add / Play / Add to Playlist / Edit Tags for tracks from get_tracks(fn)."""
@@ -5076,8 +5120,10 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         name = label.artist
         if not name:
             return
-        get_tracks = lambda fn: self._with_artist_tracks(name, fn)  # noqa: E731
-        _context_menu(label, x, y, self._track_menu_entries(get_tracks, name) + self._open_folder_entry(get_tracks, False))
+        names = self._artists_for(name)
+        get_tracks = lambda fn: self._with_artist_tracks(names, fn)  # noqa: E731
+        _context_menu(label, x, y, self._track_menu_entries(get_tracks, name if len(names) == 1 else None)
+                      + self._open_folder_entry(get_tracks, False))
 
     def _album_menu(self, row, x, y):
         if row not in self._sel_albums:
@@ -5250,14 +5296,20 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
 
     def _bind_artist_row(self, _factory, item):
         name = item.get_item().get_string()
-        item.get_child().artist = name
-        item.get_child().set_text(name)
+        label = item.get_child()
+        label.artist = name
+        label.set_text(name)
+        # Not here: the row widget is still being built during bind, and wrapping it
+        # (get_parent) broke the list (no rows, Gtk-CRITICAL gtk_widget_insert_after)
+        GLib.idle_add(lambda: self._mark_chosen_artist(label) and False)
 
     def _drag_artist(self, name):
         if not name:
             return None
-        self._drag = ("artist", name)
-        return self._tag(name)
+        self._artist_pending = None  # a drag keeps the chosen artists
+        names = self._artists_for(name)
+        self._drag = ("artist", names)
+        return self._tag(drag_label(names, "artist"))
 
     def _drag_album(self, row, x=None, y=None):
         """A drag that starts on an album row. If it started on one of its tracks
@@ -5384,16 +5436,8 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             pos = None if at >= len(self._queue_songs) else at  # appending works on every MPD
             if self.change_queue(lambda: self.client.load_playlist(data, position=pos) or True):
                 self.show_toast(f"Added \u201c{data}\u201d")
-        elif kind == "artist":
-            genre = self._genre  # a dragged artist brings only the filtered tracks
-            cached = self.library_fetcher.cached(data, genre)
-            if cached is not None:
-                self._insert_tracks(cached.tracks(), at)
-            else:
-                self.library_fetcher.load_artist(
-                    data, lambda artist, err: self._insert_tracks(artist.tracks(), at) if err is None
-                    else self.show_toast(describe_error(err, *self.cfg[:2])),
-                    wanted=lambda: True, genre=genre)
+        elif kind == "artist":  # a dragged artist brings only the genre filter's tracks
+            self._with_artist_tracks(data, lambda tracks: self._insert_tracks(tracks, at))
         return True
 
     def _insert_tracks(self, tracks, at):
@@ -5966,9 +6010,14 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
                 self.art_sel.set_selected(idx)
         finally:
             self._updating_artists = False
+        if shown and self._chosen_artists[:1] != [shown[idx]]:
+            self._set_chosen_artists([])  # another artist is selected (a new album, or gone)
         if shown:
             GLib.timeout_add(300, self._scroll_to_artist, idx)
-            self._load_artist(shown[idx])
+            if self._chosen_artists:
+                self._load_chosen()
+            else:
+                self._load_artist(shown[idx])
         else:  # the filter hides every artist: still show the remembered one
             self._load_artist(previous if previous in names else names[0])
 
@@ -6071,6 +6120,8 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             self.artist_store.splice(0, self.artist_store.get_n_items(), shown)
         finally:
             self._updating_artists = previous
+        kept = [n for n in self._chosen_artists if n in shown]
+        self._set_chosen_artists(kept if len(kept) > 1 else [])
         self._artist_matcher = Matcher(shown)
         self._update_afilter_count()
 
@@ -6091,7 +6142,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         shown = queuefilter.filter_names(self._all_artists, text)
         if shown == old:
             return
-        current = self._selected_artist
+        current, chosen = self._selected_artist, list(self._chosen_artists)
         self._updating_artists = True  # the selection set here is handled below
         try:
             self._show_artists(shown)
@@ -6104,8 +6155,11 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             return  # nothing matches: the albums of the last artist stay
         GLib.timeout_add(50, self._scroll_to_artist, idx)
         if shown[idx] != current:  # the shown artist was filtered out: show the first match
+            self._set_chosen_artists([])
             self._remember_artist(shown[idx])
             self._load_artist(shown[idx])
+        elif self._chosen_artists != chosen:  # some of the chosen artists were filtered out
+            self._load_chosen()
 
     def _update_afilter_count(self):
         if len(" ".join(self._artist_filter.split())) < 2:
@@ -6278,7 +6332,101 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             return
         name = item.get_string()
         self._remember_artist(name)  # only the user's own choices are remembered
+        self._set_chosen_artists([])  # a plain click / arrow key: just this artist
         self._load_artist(name)
+
+    # -- Ctrl+click in the artist list: several artists' albums together -------------------
+    def _on_artist_pressed(self, gesture, n_press, _x, _y, label):
+        name = label.artist
+        if not name or n_press != 1:
+            return
+        self._artist_pending = None
+        ctrl = bool(gesture.get_current_event_state() & Gdk.ModifierType.CONTROL_MASK)
+        what = selection.artist_press(self._chosen_artists, name, ctrl)
+        if what == "list":
+            return  # the list selects it (on_artist_selected)
+        gesture.set_state(Gtk.EventSequenceState.CLAIMED)  # the list's own click must not select
+        if what == "defer":
+            self._artist_pending = name
+        else:
+            self.artist_ctrl_click(name)
+
+    def _on_artist_released(self, _gesture, _n_press, _x, _y, label):
+        if self._artist_pending is not None and self._artist_pending == label.artist:
+            self._artist_pending = None
+            self.artist_click(label.artist)
+
+    def artist_ctrl_click(self, name):
+        """Add `name` to the shown artists, or take it out."""
+        selected = self.art_sel.get_selected_item()
+        current = self._chosen_artists or ([selected.get_string()] if selected is not None else [])
+        chosen = selection.artist_ctrl_click(current, name)
+        if chosen == current:
+            return
+        if chosen[0] != (current[0] if current else None):  # the list's selection moves on
+            self._select_quietly(chosen[0])
+            self._remember_artist(chosen[0])
+        self._set_chosen_artists(chosen if len(chosen) > 1 else [])
+        self._load_chosen()
+
+    def artist_click(self, name):
+        """A plain click on one of several chosen artists: only it is shown."""
+        selected = self.art_sel.get_selected_item()
+        if selected is not None and selected.get_string() != name:
+            idx = self._shown_index(name)
+            if idx is not None:
+                self.art_sel.set_selected(idx)  # loads it (on_artist_selected)
+                return
+        self._set_chosen_artists([])
+        self._load_artist(name)
+
+    def _shown_index(self, name):
+        for i in range(self.artist_store.get_n_items()):
+            if self.artist_store.get_string(i) == name:
+                return i
+        return None
+
+    def _select_quietly(self, name):
+        idx = self._shown_index(name)
+        if idx is None:
+            return
+        self._updating_artists = True
+        try:
+            self.art_sel.set_selected(idx)
+        finally:
+            self._updating_artists = False
+
+    def _set_chosen_artists(self, chosen):
+        if chosen == self._chosen_artists:
+            return
+        self._chosen_artists = list(chosen)
+        for label in self._artist_labels:
+            self._mark_chosen_artist(label)
+
+    def _mark_chosen_artist(self, label):
+        row = label.get_parent()  # the list's row widget, which also shows :selected
+        if row is not None:
+            on = label.artist in self._chosen_artists
+            (row.add_css_class if on else row.remove_css_class)("artist-chosen")
+
+    def _load_chosen(self):
+        """Show the chosen artists' albums (or the selected artist's)."""
+        if self._chosen_artists:
+            self._load_artists(self._chosen_in_order())
+        elif self._selected_artist:
+            self._load_artist(self._selected_artist)
+
+    def _load_artists(self, names):
+        self._selected_artist = self._chosen_artists[0] if self._chosen_artists else names[0]
+        self._shown_artist = None
+        self._album_gen += 1
+        gen = self._album_gen
+        if all(self.library_fetcher.cached(n, self._genre) is not None for n in names):
+            self._get_artists(names, lambda artist, _err: self._show_artist(artist))
+            return
+        self.album_stack.set_visible_child_name("loading")
+        self._get_artists(names, lambda artist, err: self._artist_loaded(gen, artist, err),
+                          wanted=lambda: gen == self._album_gen)
 
     def _remember_artist(self, name):
         if name == self.settings.last_artist:
@@ -6334,8 +6482,9 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             self._show_status(artist.name, "No songs found for this artist.")
             return
         self._shown_artist = artist
+        several = len({album.artist for album in artist.albums}) > 1  # Ctrl+click: say whose album
         for album in artist.albums:
-            self.album_list.append(self._make_album_row(album, gen))
+            self.album_list.append(self._make_album_row(album, gen, several))
         self._album_matcher = Matcher([a.title for a in artist.albums])
         self._albums_near = set()
         self.album_stack.set_visible_child_name("albums")
@@ -6394,8 +6543,9 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         row.cover_wanted = True  # not now; asked again when it is near the view
         return False
 
-    def _make_album_row(self, album, gen):
-        parts = [str(album.year) if album.year else "",
+    def _make_album_row(self, album, gen, with_artist=False):
+        parts = [album.artist if with_artist else "",
+                 str(album.year) if album.year else "",
                  f"{album.n_tracks} track" + ("" if album.n_tracks == 1 else "s"),
                  fmt_time(album.duration) if album.duration else ""]
         row = Adw.ExpanderRow(title=GLib.markup_escape_text(album.title),
@@ -6839,6 +6989,8 @@ class App(Adw.Application):
                              " .song-row.now-playing { background-color: alpha(@accent_bg_color, 0.18); }"
                              " .album-list, .album-list > row { background: none; }"
                              " .album-list > row.album-selected { background-color: alpha(@accent_bg_color, 0.30); }"
+                             # artists added with Ctrl+click look like the list's selected one
+                             " .navigation-sidebar > row.artist-chosen { background-color: alpha(currentColor, 0.1); }"
                              " .album-list row.track-selected { background-color: alpha(@accent_bg_color, 0.30); }"
                              " .typeahead { padding: 6px 14px; border-radius: 9px; }"
                              # Artists view: an album's Play / Add buttons only on hover

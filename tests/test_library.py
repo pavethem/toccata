@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.library import Library, UNKNOWN, collate_key, int_prefix, parse_year
+from toccata.library import Library, UNKNOWN, collate_key, int_prefix, merge_artists, parse_year
 
 
 def song(file, **kw):
@@ -258,3 +258,23 @@ class TestIgnorePrefixes(unittest.TestCase):
         from toccata.library import parse_prefixes
         self.assertEqual(parse_prefixes("The, Die,  Les ,the,, "), ("The", "Die", "Les"))
         self.assertEqual(parse_prefixes(""), ())
+
+
+class TestMergeArtists(unittest.TestCase):
+    def test_albums_of_all_artists_by_date(self):
+        lib = build(song("1", albumartist="B", album="Y", date="2001"), song("2", albumartist="B", album="X", date="1999"),
+                    song("3", albumartist="A", album="Z", date="2000"), song("4", albumartist="A", album="N"))
+        merged = merge_artists([lib.artist("B"), lib.artist("A")])
+        self.assertEqual(merged.name, "B, A")
+        self.assertEqual([(al.artist, al.title) for al in merged.albums],
+                         [("B", "X"), ("A", "Z"), ("B", "Y"), ("A", "N")])  # no year: last
+        self.assertEqual([t["file"] for t in merged.tracks()], ["2", "3", "1", "4"])
+
+    def test_same_year_keeps_the_artist_order(self):
+        lib = build(song("1", albumartist="B", album="Z", date="2001"), song("2", albumartist="A", album="A", date="2001"))
+        merged = merge_artists([lib.artist("B"), lib.artist("A")])
+        self.assertEqual([al.artist for al in merged.albums], ["B", "A"])
+
+    def test_one_artist_is_returned_as_is(self):
+        lib = build(song("1", albumartist="A", album="Z"))
+        self.assertIs(merge_artists([lib.artist("A")]), lib.artist("A"))
