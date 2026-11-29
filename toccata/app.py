@@ -411,7 +411,13 @@ class QueueHeader(Gtk.Box):
                 b.connect("clicked", lambda _b, act=act: self.group is not None and act(self.group))
                 self.append(b)
                 self.hover_buttons.append(b)
-        self.toggle = Gtk.Button(valign=Gtk.Align.CENTER, tooltip_text="Collapse or expand this album")
+        # The arrow of the Artists view's Adw.ExpanderRow (down = collapsed, up = open);
+        # pan-end (a right triangle) looked like the Play button (user report 2026-11-29)
+        self.arrow = Gtk.Image(icon_name="adw-expander-arrow-symbolic")
+        self.arrow.add_css_class("group-arrow")
+        self._arrow_shown = None  # (head_id, closed) the arrow shows
+        self.toggle = Gtk.Button(child=self.arrow, valign=Gtk.Align.CENTER,
+                                 tooltip_text="Collapse or expand this album")
         self.toggle.add_css_class("flat")
         self.toggle.connect("clicked", lambda _b: self.group and window.toggle_group(self.group))
         self.append(self.toggle)
@@ -467,7 +473,14 @@ class QueueHeader(Gtk.Box):
             return
         closed = g.head_id in self._window.collapsed_groups
         self.sub.set_text(g.summary())
-        self.toggle.set_icon_name("pan-end-symbolic" if closed else "pan-down-symbolic")
+        # turn the arrow (CSS transition) only when this album was toggled, never when
+        # the list reuses this header for another album (queuegroups.arrow_animates)
+        # (unchanged: classes untouched; dropping "animate" would cut a running turn short)
+        if self._arrow_shown != (g.head_id, closed):
+            animate = queuegroups.arrow_animates(self._arrow_shown, g.head_id, closed)
+            (self.arrow.add_css_class if animate else self.arrow.remove_css_class)("animate")
+            (self.arrow.remove_css_class if closed else self.arrow.add_css_class)("open")
+            self._arrow_shown = (g.head_id, closed)
         state = getattr(g, "playing", "")
         self.playing.set_opacity(1.0 if state else 0.0)
         if state:
@@ -1759,6 +1772,20 @@ def _expander_header(expander):
         if w is None:
             continue
         if isinstance(w, Gtk.ListBoxRow) and w is not expander and w.has_css_class("header"):
+            return w
+        c = w.get_first_child()
+        while c is not None:
+            stack.append(c)
+            c = c.get_next_sibling()
+    return None
+
+
+def _find_css_child(widget, css_class):
+    """The first descendant of `widget` with the given style class, or None."""
+    stack = [widget]
+    while stack:
+        w = stack.pop()
+        if w is not widget and w.has_css_class(css_class):
             return w
         c = w.get_first_child()
         while c is not None:
@@ -6405,6 +6432,11 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         # Opacity, not visibility: the title keeps its width when they appear.
         if header is not None:
             header.add_css_class("album-header")
+            # the arrow is clickable (_on_album_pressed); centred, so its hover box is
+            # button-sized (CSS) instead of the full height of the header
+            arrow = _find_css_child(header, "expander-row-arrow")
+            if arrow is not None:
+                arrow.set_valign(Gtk.Align.CENTER)
         row.hover_buttons = []  # [Play, Add], left to right
         for icon, tip, action in (  # ExpanderRow.add_suffix puts each new one leftmost
                 ("list-add-symbolic", "Add to queue", lambda: self.add_tracks(album.tracks, album.title)),
@@ -6618,6 +6650,13 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         picked = gesture.get_widget().pick(x, y, Gtk.PickFlags.DEFAULT)
         if picked is not None and (isinstance(picked, Gtk.Button) or picked.get_ancestor(Gtk.Button) is not None):
             return  # buttons handle their own clicks
+        if picked is not None and picked.has_css_class("expander-row-arrow"):
+            # the arrow opens/closes on a single click, like the queue's album toggle
+            # (user request 2026-11-29); it does not change the selection
+            self._pending_click = None
+            gesture.set_state(Gtk.EventSequenceState.CLAIMED)
+            row.set_expanded(not row.get_expanded())
+            return
         mods = gesture.get_current_event_state()
         ctrl, shift = bool(mods & Gdk.ModifierType.CONTROL_MASK), bool(mods & Gdk.ModifierType.SHIFT_MASK)
         self._pending_click = None
@@ -6780,6 +6819,16 @@ class App(Adw.Application):
                               " .queue-compact .queue-row button { min-height: 18px; min-width: 18px;"
                               " padding: 0 4px; margin: 0; }"
                               " .compact-cover { border-radius: 4px; }"
+                              # queue/playlist album toggle: as in Adw.ExpanderRow (the icon
+                              # points up; blue when open; turns only when toggled, see
+                              # QueueHeader.refresh: rows are recycled while scrolling)
+                              " .group-arrow { -gtk-icon-transform: rotate(0.5turn); }"
+                              " .group-arrow.open { -gtk-icon-transform: rotate(0turn); color: @accent_color;"
+                              # what Adw.ExpanderRow uses; @accent_color gave a darker blue in
+                              # dark mode (user report 2026-11-29). GTK < 4.16 keeps the line above
+                              " color: var(--accent-color); }"
+                              " .group-arrow.animate { transition: -gtk-icon-transform 200ms"
+                              " cubic-bezier(0.25, 0.46, 0.45, 0.94); }"
                               # the text beside the pointer while dragging (DragSource)
                               " .drag-label { padding: 4px 10px; border-radius: 8px;"
                               " background-color: @popover_bg_color; color: @popover_fg_color;"
@@ -6804,7 +6853,15 @@ class App(Adw.Application):
                              # Playlists view: the same on a grouped album's header
                              " .queue-header:hover .album-hover-btn,"
                              " .queue-header:focus-within .album-hover-btn,"
-                             " .album-tile:focus-within .album-hover-btn { opacity: 1; }"))
+                             " .album-tile:focus-within .album-hover-btn { opacity: 1; }"
+                             # Artists view: the ExpanderRow arrow is clickable (_on_album_pressed):
+                             # button-sized, dimmed until the pointer is on the album's header (like
+                             # Play/Add), a button background on the arrow itself. An open album's
+                             # arrow stays as libadwaita draws it: blue, not dimmed (user request 2026-11-29)
+                             " row.expander image.expander-row-arrow { padding: 9px; border-radius: 9px; }"  # = the 34 px Play/Add buttons
+                             " .album-header:hover image.expander-row-arrow { opacity: 1; }"
+                             " row.expander image.expander-row-arrow:hover { opacity: 1;"
+                             " background-color: alpha(currentColor, 0.1); }"))
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 

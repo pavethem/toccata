@@ -125,6 +125,53 @@ def main():
         check("Play sends the album's tracks", [c[1] for c in COMMANDS if c[0] == "add"], uris)
         check("Play starts playback", any(c[0] == "play" for c in COMMANDS), True)
         check("Play does not open the album", r1.get_expanded(), False)
+        # the ExpanderRow arrow: dimmed until the pointer is on it, a single click opens
+        # and closes the album without selecting it (user request 2026-11-29)
+        def arrow_of(r):
+            stack = [r.header]
+            while stack:
+                w = stack.pop()
+                if w.has_css_class("expander-row-arrow"):
+                    return w
+                c = w.get_first_child()
+                while c is not None:
+                    stack.append(c); c = c.get_next_sibling()
+        arrow = arrow_of(r1)
+        check("arrow found", arrow is not None, True)
+        def box(w):
+            ok, b = w.compute_bounds(r1)
+            return round(b.get_width()), round(b.get_height())
+        check("arrow's hover box is as big as the Add button's", box(arrow), box(add))
+        yield from run(lambda: inp.move(*at(win.queue_view)))
+        dim = pixels(win, arrow, "arrow-dim")
+        dim0 = pixels(win, arrow_of(r0), "arrow-dim-r0")
+        yield from run(lambda: inp.move(*at(r1.header, 80)))
+        on_album = pixels(win, arrow, "arrow-album-hover")
+        check("arrow undimmed while the pointer is on its album", on_album != dim, True)
+        check("other album's arrow stays dimmed", pixels(win, arrow_of(r0), "arrow-hover-r0") == dim0, True)
+        win._set_album_selection([])
+        yield from run(lambda: inp.move(*at(arrow)))
+        check("arrow hovered", bool(arrow.get_state_flags() & Gtk.StateFlags.PRELIGHT), True)
+        check("arrow gets its button background on hover", pixels(win, arrow, "arrow-hover") != on_album, True)
+        yield from run(lambda: (inp.button(True), inp.button(False)))
+        yield 300
+        check("arrow click opens the album", r1.get_expanded(), True)
+        check("arrow click does not select", list(win._sel_albums), [])
+        yield from run(lambda: inp.move(*at(win.queue_view)))
+        yield 300
+        open_away = pixels(win, arrow, "arrow-open-away")
+        # libadwaita draws an open album's arrow blue at full opacity; it stays so with the
+        # pointer away (user request 2026-11-29). Dimmed, no colour channel gets near 200.
+        brightest = max(b for i, b in enumerate(open_away) if i % 4 != 3)
+        check("open album's arrow not dimmed when the pointer leaves", brightest > 200, True)
+        yield from run(lambda: inp.move(*at(win.queue_view)))
+        yield 600  # past the double-click time
+        yield from run(lambda: (inp.move(*at(arrow)), inp.button(True), inp.button(False)))
+        yield 300
+        check("second arrow click closes it", r1.get_expanded(), False)
+        yield from run(lambda: inp.move(*at(win.queue_view)))
+        yield 300
+        check("closed arrow dimmed again", pixels(win, arrow, "arrow-away") == dim, True)
         # click the empty space below the last album: the pane takes the keyboard focus
         # (type-ahead), which lands on the first album's header; its buttons must stay
         # hidden (user report 2026-11-27: "the mouse hover controls pop up over the first album")

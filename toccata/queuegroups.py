@@ -111,6 +111,15 @@ def layout(groups, collapsed):
     return out
 
 
+def arrow_animates(shown, head_id, closed):
+    """Whether an album header's collapse arrow should turn (animated) to `closed`.
+    `shown` is (head_id, closed) of what the header showed last, or None. Only when
+    the same album changed state (the user toggled it); a header that the list
+    reuses for another album, or binds for the first time, jumps to the new state:
+    a list row being recycled while scrolling must not spin."""
+    return shown is not None and shown[0] == head_id and shown[1] != closed
+
+
 def drop_index(group, row_index, insert_at, collapsed):
     """Queue index for a drop on the visible row `row_index`: dnd.insert_index
     gave `insert_at` (row_index or row_index + 1). A collapsed group's row

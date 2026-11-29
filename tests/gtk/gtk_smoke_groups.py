@@ -140,6 +140,47 @@ def main():
         yield 300
         report.append(("visible rows after collapse", win.queue_sel.get_n_items(), "of", len(win._queue_songs)))
         shot(win, "g2-collapsed")
+        # the toggle is the ExpanderRow arrow: "open" (points up) unless collapsed
+        # toggling turns the arrow (CSS transition): halfway it is neither up nor down
+        g2 = win._queue_groups[2]
+        h_before = g2.header
+        def arrow_px():
+            ok, b = g2.header.arrow.compute_bounds(win)
+            shot(win, "tmp")
+            from gi.repository import GdkPixbuf
+            pb = GdkPixbuf.Pixbuf.new_from_file(f"{OUT}/tmp.png")
+            sub = pb.new_subpixbuf(int(b.get_x()), int(b.get_y()), int(b.get_width()), int(b.get_height()))
+            return bytes(sub.get_pixels())
+        closed_px = arrow_px()
+        win.toggle_group(g2)
+        yield 90
+        mid_px = arrow_px()
+        shot(win, "g2-arrow-mid")
+        yield 500
+        g2 = win._queue_groups[2]
+        open_px = arrow_px()
+        # the open arrow's blue is the dark-mode accent of Adw.ExpanderRow (var(--accent-color),
+        # about 110,175,255), not @accent_color's darker 53,132,228 (user report 2026-11-29)
+        pix = open_px
+        blues = [tuple(pix[i:i + 3]) for i in range(0, len(pix) - 3, 4) if pix[i + 2] > pix[i] + 40]
+        report.append(("open arrow brightest blue", max(blues, key=lambda c: c[2]) if blues else None,
+                       "light (red > 90)", bool(blues) and max(blues, key=lambda c: c[2])[0] > 90))
+        report.append(("toggle: same header widget", g2.header is h_before,
+                       "animate class", g2.header.arrow.has_css_class("animate"),
+                       "mid differs from closed/open", mid_px != closed_px, mid_px != open_px,
+                       "open differs from closed", open_px != closed_px))
+        win.toggle_group(g2)
+        yield 500
+        # the list reusing a header for another album: no turn
+        other = win._queue_groups[0]
+        g2.header.bind(other)
+        report.append(("rebound to another album: animate", g2.header.arrow.has_css_class("animate") if g2.header else None,
+                       "open", other.header.arrow.has_css_class("open")))
+        win.refresh_queue()
+        yield 800
+        report.append(("arrows open", [g.header.arrow.has_css_class("open")
+                                       for g in win._queue_groups if getattr(g, "header", None)],
+                       "icon", win._queue_groups[2].header.arrow.get_icon_name()))
         win.select_group(win._queue_groups[2])
         yield 200
         report.append(("selecting collapsed album ->", len(win._queue_selected()), "tracks"))

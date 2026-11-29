@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.queuegroups import (drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
+from toccata.queuegroups import (arrow_animates, drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
                                      track_title)
 
 
@@ -87,6 +87,21 @@ class TestCollapse(unittest.TestCase):
         self.assertEqual(drop_index(g, 0, 1, {"1"}), 3)   # lower half: after the album
         self.assertEqual(drop_index(g, 0, 1, set()), 1)   # open album: between its tracks
         self.assertEqual(drop_index(self.groups[1], 3, 4, {"1"}), 4)
+
+
+class ArrowAnimatesTest(unittest.TestCase):
+    def test_same_album_toggled(self):
+        self.assertTrue(arrow_animates(("7", False), "7", True))
+        self.assertTrue(arrow_animates(("7", True), "7", False))
+
+    def test_same_album_unchanged(self):
+        self.assertFalse(arrow_animates(("7", True), "7", True))
+
+    def test_reused_for_another_album(self):
+        self.assertFalse(arrow_animates(("7", False), "8", True))
+
+    def test_first_bind(self):
+        self.assertFalse(arrow_animates(None, "7", True))
 
 
 if __name__ == "__main__":

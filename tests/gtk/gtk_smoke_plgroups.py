@@ -146,7 +146,14 @@ def main():
         nq = len(appmod.QueueHeader(win, as_row=True).hover_buttons)  # the queue's headers: none
         report.append(("queue header buttons", nq))
         failed[0] |= nq != 0
+        h_before = getattr(g[2], "header", None)
         win._plg.toggle_group(g[2])  # collapse "Mass - Lots"
+        yield 50
+        h_after = getattr(win._plg.groups[2], "header", None)
+        anim = h_after is not None and h_after.arrow.has_css_class("animate")
+        report.append(("collapse: header kept", h_after is h_before and h_after is not None, "arrow turns", anim,
+                       "open", h_after is not None and h_after.arrow.has_css_class("open")))
+        failed[0] |= not anim
         yield 400
         report.append(("collapsed Mass", len(rows()), "rows", rows()[3:5]))
         win._plg.select_group(win._plg.groups[2])

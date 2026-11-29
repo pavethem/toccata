@@ -4,7 +4,7 @@
 # tarball, fills in the version and calls rpmbuild).
 #
 Name:           toccata
-Version:        1.0.5
+Version:        1.0.6
 Release:        1
 Summary:        GTK4/libadwaita MPD client with Cantata-style tag editing
 License:        GPL-2.0-or-later
@@ -81,6 +81,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t . -q
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.toccata-symbolic.svg
 
 %changelog
+* Sun Nov 29 2026 Tino
+- 1.0.6: album collapse arrows in the queue and playlists look like the
+  Artists view's (down / blue up, turning when toggled) instead of a
+  play-like triangle; the Artists view's arrow is clickable and dimmed
+  only while the pointer is off the album
+
 * Sun Nov 29 2026 Tino
 - 1.0.5: the Playlists view shows the playlist of the last run again
   (per collection) and centres it in the list
