@@ -86,7 +86,6 @@ class InfoView(Gtk.Box):
         self._follow_id = 0
         self._cache = info.Cache(CACHE_DIR)
         self.get = info.get_text  # network access (tests put canned answers here)
-        self.sleep = time.sleep   # pauses between MusicBrainz retries (tests skip them)
 
         # -- left: the artist
         self.artist_col = Column()
@@ -188,8 +187,7 @@ class InfoView(Gtk.Box):
     # -- worker plumbing ---------------------------------------------------------------
     def _lookup(self):
         s = self._win.settings
-        return info.Lookup(get=self.get, cache=self._cache, lastfm_key=lastfm.effective_key(s.lastfm_api_key),  # English Wikipedia
-                           sleep=self.sleep)
+        return info.Lookup(get=self.get, cache=self._cache, lastfm_key=lastfm.effective_key(s.lastfm_api_key))  # English Wikipedia
 
     def _run(self, part, fn, done):
         """fn() on a worker thread, done(result, error) on the main thread, dropped if
@@ -219,10 +217,10 @@ class InfoView(Gtk.Box):
         song = dict(song)
 
         def fn():
-            return look.artist_wiki(song) if artist else {"wiki": None, "mbid": None}
+            return look.artist_wiki(song) if artist else {"wiki": None}
         self._run("artist", fn, self._artist_done)
-        # Last.fm on its own thread: a busy MusicBrainz (retries, then an error) must
-        # neither delay nor hide the similar artists
+        # Last.fm on its own thread: a slow or failing Wikipedia must neither delay nor
+        # hide the similar artists
         self._run("similar", lambda: look.similar(artist) if artist else None, self._show_similar)
         self._load_library_albums(artist)
 
@@ -230,7 +228,6 @@ class InfoView(Gtk.Box):
         if error is not None:
             self._wiki_error(self.artist_wiki, error, lambda: self._load_artist(self._song))
             return
-        self._song_artist_mbid = result.get("mbid")
         self._show_wiki(self.artist_wiki, result.get("wiki"), "No Wikipedia article found for this artist.")
 
     def _show_similar(self, names, error):
@@ -297,7 +294,7 @@ class InfoView(Gtk.Box):
             return
 
         def fn():
-            return look.album_wiki(song, getattr(self, "_song_artist_mbid", None))
+            return look.album_wiki(song)
         self._run("album", fn, self._album_done)
 
     def _album_done(self, result, error):
@@ -355,11 +352,7 @@ class InfoView(Gtk.Box):
 
     def _wiki_error(self, box, error, retry):
         """A lookup failed: say why, and offer to try again."""
-        if isinstance(error, info.Busy):
-            text = "MusicBrainz (used to find the Wikipedia article) is busy right now."
-        else:
-            text = f"Could not reach MusicBrainz / Wikipedia: {error}"
-        self._wiki_status(box, text)
+        self._wiki_status(box, f"Could not reach Wikipedia: {error}")
         btn = Gtk.Button(label="Retry", halign=Gtk.Align.START)
         btn.connect("clicked", lambda _b: retry())
         box.append(btn)

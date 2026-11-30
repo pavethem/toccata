@@ -1,8 +1,8 @@
 """Search covers online ("Search Cover Online...", as Cantata's cover dialog).
 
 Providers that need no account or key: MusicBrainz + Cover Art Archive, Deezer,
-iTunes. Only the search text is sent; requests identify as "Toccata", nothing
-about the user. MusicBrainz asks for at most one request per second.
+iTunes. Only the search text is sent; requests identify as "Toccata" (with the
+project's URL), nothing about the user. MusicBrainz asks for at most one request per second.
 
 No GTK. `get(url) -> bytes` is injected (urllib in the app, canned data in tests).
 """
@@ -15,7 +15,11 @@ from dataclasses import dataclass
 
 from . import lastfm
 
-USER_AGENT = "Toccata/1.0 (GTK client for MPD)"
+from . import __version__
+
+# With a contact URL, as Wikimedia's and MusicBrainz' policies ask: without one, Wikipedia
+# answered 429 after ~8 quick requests (for ~40 s); with it, 20 in a row were fine (2026-11-30)
+USER_AGENT = f"Toccata/{__version__} (GTK client for MPD; https://github.com/pavethem/toccata)"
 TIMEOUT = 15
 MAX_BYTES = 20 * 1024 * 1024
 LIMIT = 8  # results per provider

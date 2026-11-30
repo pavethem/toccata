@@ -48,22 +48,16 @@ def j(obj):
     return json.dumps(obj).encode()
 
 
+PAGE = "prop=extracts%7Cpageprops&ppprop=disambiguation&exintro=1&explaintext=1&redirects=1&format=json&formatversion=2&titles="
 ANSWERS = [
-    # Wikipedia search (used while MusicBrainz is busy), for "Mass" only
+    # Wikipedia search, then the pages (no MusicBrainz since 2026-11-30)
     ("list=search&srsearch=Mass&", j({"query": {"search": [{"title": "Mass"}, {"title": "Mass (band)"}]}})),
-    ("prop=extracts%7Cpageprops&ppprop=disambiguation&exintro=1&explaintext=1&redirects=1&format=json&formatversion=2&titles=Mass+%28band%29",
-     j({"query": {"pages": [{"title": "Mass (band)", "extract": "Mass is a test rock band.\n== History ==\nx"}]}})),
-    ("musicbrainz.org/ws/2/artist?", j({"artists": [{"id": "rocker-id", "name": "Rocker", "score": 100}]})),
-    ("musicbrainz.org/ws/2/artist/rocker-id", j({"relations": [
-        {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q1"}}]})),
-    ("musicbrainz.org/ws/2/release-group?", j({"release-groups": [{"id": "first-id", "title": "First", "score": 100}]})),
-    ("musicbrainz.org/ws/2/release-group/first-id", j({"relations": [
-        {"type": "wikipedia", "url": {"resource": "https://en.wikipedia.org/wiki/First_(album)"}}]})),
-    ("wikidata.org", j({"entities": {"Q1": {"sitelinks": {"dewiki": {"title": "Rocker (Band)"},
-                                                          "enwiki": {"title": "Rocker (band)"}}}}})),
-    ("en.wikipedia.org/w/api.php?action=query&prop=extracts&exintro=1&explaintext=1&redirects=1&format=json&formatversion=2&titles=Rocker",
-     j({"query": {"pages": [{"title": "Rocker (band)", "extract": "Rocker is a test band.\nFrom Testville.\n== History ==\nFounded 2000."}]}})),
-    ("en.wikipedia.org", j({"query": {"pages": [{"title": "First (album)", "extract": "First is the first album."}]}})),
+    (PAGE + "Mass+%28band%29", j({"query": {"pages": [{"title": "Mass (band)", "extract": "Mass is a test rock band.\n== History ==\nx"}]}})),
+    ("list=search&srsearch=Rocker&", j({"query": {"search": [{"title": "Rocker"}, {"title": "Rocker (band)"}]}})),
+    (PAGE + "Rocker+%28band%29", j({"query": {"pages": [{"title": "Rocker (band)", "extract":
+        "Rocker is a test band.\nFrom Testville.\n== History ==\nFounded 2000."}]}})),
+    ("list=search&srsearch=Rocker+First&", j({"query": {"search": [{"title": "First (album)"}]}})),
+    (PAGE + "First+%28album%29", j({"query": {"pages": [{"title": "First (album)", "extract": "First is the first album by Rocker."}]}})),
     ("audioscrobbler.com", j({"similarartists": {"artist": [{"name": "Jazzer"}, {"name": "Nobody Here"}]}})),
     ("lrclib.net/api/get", j({"plainLyrics": "eins\nzwei\ndrei", "syncedLyrics": "[00:01.00]eins\n[00:02.50]zwei\n[00:05.00]drei"})),
 ]
@@ -82,14 +76,14 @@ def main():
     application = appmod.App(argparse.Namespace(host="127.0.0.1", port=srv.server_address[1], password=None,
                                                 music_dir=None, no_covers=True, no_highlight=False))
     failures, asked = [], []
-    mb_busy = [False]
+    wiki_down = [False]
 
     def fake_get(url):
         asked.append(url)
-        if mb_busy[0] and "musicbrainz.org" in url:
+        if wiki_down[0] and "wikipedia.org" in url:
             import email.message
             import urllib.error
-            raise urllib.error.HTTPError(url, 503, "Service Temporarily Unavailable", email.message.Message(), None)
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", email.message.Message(), None)
         for part, data in ANSWERS:
             if part in url:
                 return data
@@ -133,7 +127,6 @@ def main():
         win.set_size_request(1500, 1000)
         iv = win.info_view
         iv.get = fake_get
-        iv.sleep = lambda s: None
         yield 2000
         win.refresh_status()
         yield 300
@@ -161,7 +154,7 @@ def main():
         check("albums in the library", "[First]" in left or "First" in left, True)
         mid = texts(iv.album_col.box)
         check("album title", iv.album_title.get_text(), "First")
-        check("album article (direct Wikipedia link of the release group)", "First is the first album." in mid, True)
+        check("album article (found by the search)", "First is the first album by Rocker." in mid, True)
         check("album tracks", [r.title_label.get_text() for r in iv._track_rows], ["Alpha", "Beta"])
         check("playing track marked", [r.title_label.has_css_class("accent") for r in iv._track_rows], [True, False])
         check("lyrics source", iv.lyrics_source.get_text(), "From LRCLIB · synced")
@@ -238,8 +231,8 @@ def main():
         yield 600
         check("Ctrl+I again shows it", win.main_stack.get_visible_child_name(), "info")
 
-        # MusicBrainz busy (503 on every try): a message and a Retry button; Retry works
-        mb_busy[0] = True
+        # Wikipedia unreachable: a message and a Retry button; Retry works
+        wiki_down[0] = True
         n = len(asked)
         PLAYING["file"] = "special/alphabet soup.flac"  # Chef: not looked up before
         win.refresh_status()
@@ -247,15 +240,12 @@ def main():
             yield 250
             if settled(iv):
                 break
-        tried = [u for u in asked[n:] if "/ws/2/artist?" in u]
-        check("busy: the artist search was tried 1 + 3 times", len(tried), 4)
-        shown = texts(iv.artist_wiki)
-        check("busy: says so, with a Retry button",
-              shown, ["MusicBrainz (used to find the Wikipedia article) is busy right now.", "[Retry]"])
-        check("busy: similar artists from Last.fm are shown anyway",
+        check("Wikipedia down: says so, with a Retry button",
+              texts(iv.artist_wiki), ["Could not reach Wikipedia: HTTP Error 503: Service Unavailable", "[Retry]"])
+        check("Wikipedia down: similar artists from Last.fm are shown anyway",
               ("Jazzer" in iv.similar_box.get_text(), iv.similar_note.get_text()),
               (True, "From Last.fm. Artists in your library are links."))
-        mb_busy[0] = False
+        wiki_down[0] = False
         retry = next(b for b in _walk(iv.artist_wiki) if isinstance(b, Gtk.Button) and b.get_label() == "Retry")
         n = len(asked)
         retry.emit("clicked")
@@ -263,25 +253,21 @@ def main():
             yield 250
             if settled(iv):
                 break
-        check("Retry: MusicBrainz asked again, and answered (no exact match for 'Chef' in the canned search)",
-              (any("/ws/2/artist?" in u for u in asked[n:]), texts(iv.artist_wiki)),
+        check("Retry: Wikipedia asked again; no article for 'Chef' (nothing in the canned search)",
+              (any("srsearch=Chef" in u for u in asked[n:]), texts(iv.artist_wiki)),
               (True, ["No Wikipedia article found for this artist."]))
 
-        # MusicBrainz busy, but Wikipedia's search finds the artist (Cantata's way)
-        mb_busy[0] = True
-        n = len(asked)
+        # found by Wikipedia's search (Cantata's way)
         PLAYING["file"] = "many/000.flac"  # Mass: not looked up before
         win.refresh_status()
         for _ in range(60):
             yield 250
             if settled(iv):
                 break
-        check("busy: the article found by the Wikipedia search instead",
+        check("the article found by the Wikipedia search",
               texts(iv.artist_wiki), ["Mass is a test rock band.", "<https://en.wikipedia.org/wiki/Mass_(band)>"])
-        check("busy: MusicBrainz was tried first", any("/ws/2/artist?" in u for u in asked[n:]), True)
-        check("busy: the album, not found by the search either, says busy",
-              texts(iv.album_wiki), ["MusicBrainz (used to find the Wikipedia article) is busy right now.", "[Retry]"])
-        mb_busy[0] = False
+        check("the album, not found: says so", texts(iv.album_wiki), ["No Wikipedia article found for this album."])
+        check("MusicBrainz never asked (user 2026-11-30)", [u for u in asked if "musicbrainz" in u], [])
         win.activate_action("win.info", None)
         yield 300
         check("and Ctrl+I hides it", win.main_stack.get_visible_child_name(), "main")

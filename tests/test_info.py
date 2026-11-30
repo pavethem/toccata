@@ -28,25 +28,11 @@ class FakeGet:
         return None
 
 
-class NoWait:
-    def wait(self):
-        pass
-
-
 def q(url):
     p = urllib.parse.urlparse(url)
     return p.netloc + p.path, dict(urllib.parse.parse_qsl(p.query))
 
 
-ARTIST_SEARCH = j({"artists": [
-    {"id": "low-1", "name": "Low", "score": 100},
-    {"id": "low-2", "name": "LOW", "score": 95},
-    {"id": "lower", "name": "Lower", "score": 80},
-    {"id": "alias", "name": "Something", "score": 70, "aliases": [{"name": "Low"}]}]})
-ARTIST_LINKS = j({"relations": [
-    {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q1137498"}},
-    {"type": "wikipedia", "url": {"resource": "https://fr.wikipedia.org/wiki/Low_(groupe)"}},
-    {"type": "discogs", "url": {"resource": "https://www.discogs.com/artist/1"}}]})
 SITELINKS = j({"entities": {"Q1137498": {"sitelinks": {
     "enwiki": {"title": "Low (band)"}, "dewiki": {"title": "Low (Band)"}, "commonswiki": {"title": "x"},
     "zh_yuewiki": {"title": "y"}}}}})
@@ -63,21 +49,7 @@ class TestParsers(unittest.TestCase):
         self.assertEqual(info.norm("Simon & Garfunkel"), info.norm("Simon and Garfunkel"))
         self.assertNotEqual(info.norm("Low"), info.norm("Lower"))
 
-    def test_artist_search_only_exact_names_best_first(self):
-        self.assertEqual(info.parse_mb_artist_search(ARTIST_SEARCH, "low"), ["low-1", "low-2", "alias"])
-        self.assertEqual(info.parse_mb_artist_search(ARTIST_SEARCH, "Nobody"), [])
-
-    def test_search_urls_quote_names(self):
-        host, params = q(info.mb_artist_search_url('AC/DC "live"'))
-        self.assertEqual(host, "musicbrainz.org/ws/2/artist")
-        self.assertEqual(params["query"], 'artist:"AC/DC \\"live\\""')
-        _, params = q(info.mb_rg_search_url("Abbey Road", artist_id="abc"))
-        self.assertEqual(params["query"], 'releasegroup:"Abbey Road" AND arid:abc')
-
-    def test_links_and_sitelinks(self):
-        qid, wiki = info.parse_links(ARTIST_LINKS)
-        self.assertEqual(qid, "Q1137498")
-        self.assertEqual(wiki, {"fr": "Low (groupe)"})
+    def test_sitelinks(self):
         self.assertEqual(info.parse_sitelinks(SITELINKS, "Q1137498"),
                          {"en": "Low (band)", "de": "Low (Band)", "zh-yue": "y"})
 
@@ -200,71 +172,23 @@ class TestLyricsInRealFiles(unittest.TestCase):
 
 
 class TestLookup(unittest.TestCase):
-    def answers(self):
-        return [
-            (lambda u: "/ws/2/artist?" in u, ARTIST_SEARCH),
-            (lambda u: "/ws/2/release-group?" in u and "arid%3Alow-2" in u,
-             j({"release-groups": [{"id": "rg-things", "title": "Things We Lost in the Fire", "score": 100}]})),
-            (lambda u: "/ws/2/release-group?" in u, j({"release-groups": []})),
-            (lambda u: "/ws/2/artist/low-2?" in u, ARTIST_LINKS),
-            (lambda u: "/ws/2/release-group/rg-things?" in u, j({"relations": [
-                {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q7"}}]})),
-            (lambda u: "wikidata.org" in u and "Q1137498" in u, SITELINKS),
-            (lambda u: "wikidata.org" in u and "Q7" in u, j({"entities": {"Q7": {"sitelinks": {"enwiki": {"title": "Things We Lost in the Fire"}}}}})),
-            (lambda u: "en.wikipedia.org" in u and "Low" in u, EXTRACT),
-            (lambda u: "en.wikipedia.org" in u, j({"query": {"pages": [{"title": "T", "extract": "An album.\n== Notes ==\nn"}]}})),
-        ]
-
-    def test_artist_with_same_name_picked_by_album(self):
-        get = FakeGet(self.answers())
-        look = info.Lookup(get=get, mb_limit=NoWait())  # English
-        song = {"albumartist": "Low", "album": "Things We Lost in the Fire", "title": "x"}
-        got = look.artist_wiki(song)
-        self.assertEqual(got["mbid"], "low-2")
-        self.assertEqual((got["wiki"]["lang"], got["wiki"]["title"]), ("en", "Low (band)"))
-        self.assertEqual(got["wiki"]["url"], "https://en.wikipedia.org/wiki/Low_(band)")
-        self.assertEqual(got["wiki"]["paragraphs"], ["Low was an American band.", "They formed in 1993."])
-        self.assertFalse(any("de.wikipedia" in u for u in get.urls))
-
-    def test_album_wiki(self):
-        get = FakeGet(self.answers())
-        look = info.Lookup(get=get, mb_limit=NoWait())
-        song = {"albumartist": "Low", "album": "Things We Lost in the Fire"}
-        got = look.album_wiki(song, artist_id="low-2")
-        self.assertEqual(got["mbid"], "rg-things")
-        self.assertEqual((got["wiki"]["lang"], got["wiki"]["paragraphs"]), ("en", ["An album."]))
-
-    def test_no_english_article_means_none(self):
-        get = FakeGet([(lambda u: "/ws/2/artist/x?" in u, j({"relations": [
-                           {"type": "wikipedia", "url": {"resource": "https://de.wikipedia.org/wiki/Nur_Deutsch"}}]}))])
-        got = info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "X", "musicbrainz_albumartistid": "x"})
-        self.assertIsNone(got["wiki"])
-        self.assertFalse(any("wikipedia.org/w/api.php" in u for u in get.urls))
-
-    def test_mbids_from_tags_skip_the_search(self):
-        get = FakeGet(self.answers())
-        look = info.Lookup(get=get, mb_limit=NoWait())
-        got = look.artist_wiki({"albumartist": "Low", "musicbrainz_albumartistid": "low-2"})
-        self.assertEqual(got["mbid"], "low-2")
-        self.assertFalse(any("/ws/2/artist?" in u for u in get.urls))
-
     def test_unknown_artist_gives_no_wiki(self):
-        look = info.Lookup(get=FakeGet([(lambda u: True, j({"artists": []}))]), mb_limit=NoWait())
-        self.assertEqual(look.artist_wiki({"albumartist": "Nobody"}), {"wiki": None, "mbid": None})
+        look = info.Lookup(get=FakeGet([(lambda u: True, j({"query": {"search": []}}))]))
+        self.assertEqual(look.artist_wiki({"albumartist": "Nobody"}), {"wiki": None})
 
     def test_cache_used_and_none_cached(self):
         d = tempfile.mkdtemp()
         try:
             cache = info.Cache(d)
-            get = FakeGet(self.answers())
-            look = info.Lookup(get=get, mb_limit=NoWait(), cache=cache)
-            song = {"albumartist": "Low", "musicbrainz_albumartistid": "low-2"}
+            get = WikiGet(search_answer("Low (band)"), {"Low (band)": page_answer("Low (band)", "Low was a band.")})
+            look = info.Lookup(get=get, cache=cache)
+            song = {"albumartist": "Low"}
             first = look.artist_wiki(song)
             n = len(get.urls)
             again = look.artist_wiki(song)
             self.assertEqual(len(get.urls), n)  # all from the cache
             self.assertEqual(json.loads(json.dumps(first)), again)
-            look2 = info.Lookup(get=FakeGet([(lambda u: True, j({"artists": []}))]), mb_limit=NoWait(), cache=cache)
+            look2 = info.Lookup(get=FakeGet([(lambda u: True, j({"query": {"search": []}}))]), cache=cache)
             self.assertEqual(look2.artist_wiki({"albumartist": "Nobody"})["wiki"], None)
             self.assertIsNotNone(cache.get(("artist-wiki", 3, "nobody", "", ("en",)), ttl=10))  # the miss is cached
         finally:
@@ -296,7 +220,7 @@ class TestLookup(unittest.TestCase):
             shutil.rmtree(d)
 
     def test_similar_needs_a_key(self):
-        look = info.Lookup(get=FakeGet([]), mb_limit=NoWait())
+        look = info.Lookup(get=FakeGet([]))
         self.assertIsNone(look.similar("Low"))
         get = FakeGet([(lambda u: "audioscrobbler" in u, j({"similarartists": {"artist": [{"name": "Codeine"}]}}))])
         self.assertEqual(info.Lookup(get=get, lastfm_key="K").similar("Low"), ["Codeine"])
@@ -327,12 +251,11 @@ def page_answer(title, lead, disambiguation=False):
 
 
 class WikiGet(FakeGet):
-    """MusicBrainz (no artist / album found unless given) and Wikipedia search + pages."""
+    """Wikipedia search + pages (and what `extra` answers)."""
 
-    def __init__(self, search, pages, mb=()):
-        super().__init__(list(mb) + [
-            (lambda u: "musicbrainz.org" in u, j({"artists": [], "release-groups": []})),
-            (lambda u: q(u)[1].get("list") == "search", search)])
+    def __init__(self, search, pages, extra=()):
+        super().__init__(list(extra) + [
+            (lambda u: "wikipedia.org" in u and q(u)[1].get("list") == "search", search)])
         self.pages = pages
 
     def __call__(self, url):
@@ -377,12 +300,12 @@ class TestWikipediaSearch(unittest.TestCase):
         self.assertTrue(info.is_disambiguation(page_answer("Embrace", "Embrace may refer to:", disambiguation=True)))
         self.assertFalse(info.is_disambiguation(page_answer("Low (band)", "Low was a band.")))
 
-    def test_unknown_to_musicbrainz_found_by_search(self):
+    def test_found_by_search(self):
         get = WikiGet(search_answer("James", "James (band)"), {
             "James (band)": page_answer("James (band)", "James are an English rock band from Manchester.")})
-        got = info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "James"})
-        self.assertEqual((got["wiki"]["title"], got["wiki"]["url"], got["mbid"]),
-                         ("James (band)", "https://en.wikipedia.org/wiki/James_(band)", None))
+        got = info.Lookup(get=get).artist_wiki({"albumartist": "James"})
+        self.assertEqual((got["wiki"]["title"], got["wiki"]["url"]),
+                         ("James (band)", "https://en.wikipedia.org/wiki/James_(band)"))
         self.assertEqual(got["wiki"]["paragraphs"], ["James are an English rock band from Manchester."])
         self.assertEqual(get.fetched_pages(), ["James (band)"])  # the plain "James" not needed
 
@@ -391,175 +314,132 @@ class TestWikipediaSearch(unittest.TestCase):
             "James (singer)": page_answer("James (singer)", "James may refer to: James (band), an English rock band",
                                           disambiguation=True),  # (would pass plausible())
             "James": page_answer("James (band)", "James are an English rock band.")})  # (a redirect)
-        got = info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "James"})
+        got = info.Lookup(get=get).artist_wiki({"albumartist": "James"})
         self.assertEqual(got["wiki"]["title"], "James (band)")
         get = WikiGet(search_answer("James"), {"James": page_answer("James", "James is a given name.")})
-        self.assertIsNone(info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "James"})["wiki"])
+        self.assertIsNone(info.Lookup(get=get).artist_wiki({"albumartist": "James"})["wiki"])
 
     def test_at_most_three_pages(self):
         titles = ["X (artist)", "X (band)", "X (singer)", "X (vocalist)", "X"]
         get = WikiGet(search_answer(*titles), {t: page_answer(t, "X is a town.") for t in titles})
-        self.assertIsNone(info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "X"})["wiki"])
+        self.assertIsNone(info.Lookup(get=get).artist_wiki({"albumartist": "X"})["wiki"])
         self.assertEqual(get.fetched_pages(), titles[:info.SEARCH_TRIES])
 
     def test_album_of_another_artist_is_not_taken(self):
         get = WikiGet(search_answer("Embrace", "Embrace (album)"), {
             "Embrace (album)": page_answer("Embrace (album)", "Embrace is the debut album by Thrice."),
             "Embrace": page_answer("Embrace", "Embrace may refer to:", disambiguation=True)})
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki({"albumartist": "Low", "album": "Embrace"})
-        self.assertEqual(got, {"wiki": None, "mbid": None})
+        got = info.Lookup(get=get).album_wiki({"albumartist": "Low", "album": "Embrace"})
+        self.assertEqual(got, {"wiki": None})
         get = WikiGet(search_answer("Embrace (Low EP)", "Embrace"), {
             "Embrace (Low EP)": page_answer("Embrace (Low EP)", "Embrace is an EP by the American band Low.")})
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki({"albumartist": "Low", "album": "Embrace"})
+        got = info.Lookup(get=get).album_wiki({"albumartist": "Low", "album": "Embrace"})
         self.assertIsNone(got["wiki"])  # "(Low EP)" is no pattern: Cantata would not take it either
         get = WikiGet(search_answer("Embrace (Low album)"), {
             "Embrace (Low album)": page_answer("Embrace (Low album)", "Embrace is an album by the American band Low.")})
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki({"albumartist": "Low", "album": "Embrace"})
+        got = info.Lookup(get=get).album_wiki({"albumartist": "Low", "album": "Embrace"})
         self.assertEqual(got["wiki"]["title"], "Embrace (Low album)")
         self.assertEqual(q(next(u for u in get.urls if "list=search" in u))[1]["srsearch"], "Low Embrace")
 
-    def test_musicbrainz_without_any_link_then_search(self):
-        mb = [(lambda u: "/ws/2/artist?" in u, j({"artists": [{"id": "j", "name": "James", "score": 100}]})),
-              (lambda u: "/ws/2/artist/j?" in u, j({"relations": []}))]
-        get = WikiGet(search_answer("James (band)"), {"James (band)": page_answer("James (band)", "James are a band.")}, mb)
-        got = info.Lookup(get=get, mb_limit=NoWait()).artist_wiki({"albumartist": "James"})
-        self.assertEqual((got["wiki"]["title"], got["mbid"]), ("James (band)", "j"))
+    def test_musicbrainz_is_never_asked(self):
+        # user 2026-11-30: MusicBrainz (503 nearly always) made the view slow; taken out
+        get = WikiGet(search_answer("James (band)", "Laid (album)", "Nothing"), {
+            "James (band)": page_answer("James (band)", "James are a band."),
+            "Laid (album)": page_answer("Laid (album)", "Laid is the fifth album by James.")})
+        look = info.Lookup(get=get)
+        got = look.artist_wiki({"albumartist": "James", "album": "Laid"})
+        self.assertEqual(got, {"wiki": {"lang": "en", "title": "James (band)", "url": "https://en.wikipedia.org/wiki/James_(band)",
+                                        "paragraphs": ["James are a band."]}})
+        self.assertEqual(look.album_wiki({"albumartist": "James", "album": "Laid"})["wiki"]["title"], "Laid (album)")
+        self.assertEqual(look.album_wiki({"albumartist": "James", "album": "Nothing Here"}), {"wiki": None})
+        self.assertEqual(look.artist_wiki({"albumartist": "Nobody"}), {"wiki": None})
+        self.assertFalse(any("musicbrainz" in u for u in get.urls))
 
-    def test_musicbrainz_link_without_english_article_means_no_search(self):
-        mb = [(lambda u: "/ws/2/release-group?" in u, j({"release-groups": [{"id": "rg", "title": "Nur", "score": 100}]})),
-              (lambda u: "/ws/2/release-group/rg?" in u, j({"relations": [
-                  {"type": "wikipedia", "url": {"resource": "https://de.wikipedia.org/wiki/Nur"}}]}))]
-        get = WikiGet(search_answer("Nur (album)"), {"Nur (album)": page_answer("Nur (album)", "Nur is an album by X.")}, mb)
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki({"albumartist": "X", "album": "Nur"})
-        self.assertEqual(got, {"wiki": None, "mbid": "rg"})
-        self.assertFalse(any("list=search" in u for u in get.urls))
-
-    def busy_get(self, wiki):
-        import email.message
+    def test_wikipedia_failing_is_raised(self):
         import urllib.error
-
-        def get(url):
-            if "musicbrainz" in url:
-                raise urllib.error.HTTPError(url, 503, "busy", email.message.Message(), None)
-            return wiki(url)
-        return get
-
-    def test_musicbrainz_busy_then_search_not_cached(self):
-        wiki = WikiGet(search_answer("Low (band)"), {"Low (band)": page_answer("Low (band)", "Low was a band.")})
-        d = tempfile.mkdtemp()
-        try:
-            cache = info.Cache(d)
-            look = info.Lookup(get=self.busy_get(wiki), mb_limit=NoWait(), sleep=lambda s: None, cache=cache)
-            got = look.artist_wiki({"albumartist": "Low"})
-            self.assertEqual((got["wiki"]["title"], got["mbid"]), ("Low (band)", None))
-            self.assertEqual(os.listdir(d), [])  # MusicBrainz is asked next time
-        finally:
-            shutil.rmtree(d)
-
-    def test_musicbrainz_busy_and_nothing_found_is_busy(self):
-        import urllib.error
-        wiki = WikiGet(search_answer(), {})
-        look = info.Lookup(get=self.busy_get(wiki), mb_limit=NoWait(), sleep=lambda s: None)
-        with self.assertRaises(info.Busy):
-            look.album_wiki({"albumartist": "Low", "album": "Embrace"})
 
         def failing(url):
             raise urllib.error.HTTPError(url, 429, "Too Many Requests", None, None)
-        look = info.Lookup(get=self.busy_get(failing), mb_limit=NoWait(), sleep=lambda s: None)
-        with self.assertRaises(info.Busy):
-            look.artist_wiki({"albumartist": "Low"})
+        d = tempfile.mkdtemp()
+        try:
+            look = info.Lookup(get=failing, cache=info.Cache(d))
+            with self.assertRaises(urllib.error.HTTPError):
+                look.artist_wiki({"albumartist": "Low"})
+            self.assertEqual(os.listdir(d), [])  # not cached as "nothing found"
+        finally:
+            shutil.rmtree(d)
+
+RADIOHEAD = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+OK_COMPUTER = "b1392450-e666-3926-a536-22c65f834433"
 
 
-class TestMusicBrainzBusy(unittest.TestCase):
-    def busy(self, retry_after=None):
-        import email.message
+class TestWikidataByMbid(unittest.TestCase):
+    """MusicBrainz ids from the tags: Wikidata's item with that id, no MusicBrainz."""
+
+    def get(self, items, sitelinks, search=None):
+        def wd_search(u):
+            return "wikidata.org" in u and q(u)[1].get("list") == "search"
+        return WikiGet(search or search_answer(), {}, [
+            (lambda u: wd_search(u) and q(u)[1]["srsearch"] in items,
+             lambda u: j({"query": {"search": [{"title": t} for t in items[q(u)[1]["srsearch"]]]}})),
+            (wd_search, j({"query": {"search": []}})),
+            (lambda u: "wbgetentities" in u, j({"entities": {k: {"sitelinks": v} for k, v in sitelinks.items()}})),
+            (lambda u: "en.wikipedia.org" in u and "prop=extracts&" in u,
+             lambda u: j({"query": {"pages": [{"title": q(u)[1]["titles"], "extract": "Lead of " + q(u)[1]["titles"]}]}}))])
+
+    @staticmethod
+    def call(get):
+        def answer(url):
+            got = get(url)
+            return got(url) if callable(got) else got
+        answer.urls = get.urls
+        return answer
+
+    def test_artist_and_album(self):
+        get = self.get({f"haswbstatement:P434={RADIOHEAD}": ["Q44190"],
+                        f"haswbstatement:P436={OK_COMPUTER}": ["Q1", "Q202996"]},
+                       {"Q44190": {"enwiki": {"title": "Radiohead"}}, "Q1": {"dewiki": {"title": "Nur"}},
+                        "Q202996": {"enwiki": {"title": "OK Computer"}}})
+        look = info.Lookup(get=self.call(get))
+        got = look.artist_wiki({"albumartist": "Radiohead", "musicbrainz_albumartistid": RADIOHEAD})
+        self.assertEqual((got["wiki"]["title"], got["wiki"]["paragraphs"]), ("Radiohead", ["Lead of Radiohead"]))
+        got = look.album_wiki({"albumartist": "Radiohead", "album": "OK Computer",
+                               "musicbrainz_releasegroupid": OK_COMPUTER.upper()})
+        self.assertEqual(got["wiki"]["title"], "OK Computer")
+        self.assertFalse(any("musicbrainz.org" in u or "wikipedia.org" in u and "list=search" in u for u in get.urls))
+        self.assertIn("ids=Q1%7CQ202996", "".join(get.urls))  # both items in one request
+
+    def test_item_without_english_article_means_no_search(self):
+        get = self.get({f"haswbstatement:P434={RADIOHEAD}": ["Q5"]}, {"Q5": {"dewiki": {"title": "Nur"}}},
+                       search=search_answer("X (band)"))
+        got = info.Lookup(get=self.call(get)).artist_wiki(
+            {"albumartist": "X", "musicbrainz_artistid": RADIOHEAD})
+        self.assertEqual(got, {"wiki": None})
+        self.assertFalse(any("wikipedia.org" in u for u in get.urls))  # a search would find a namesake
+
+    def test_not_on_wikidata_then_search(self):
+        get = self.get({}, {}, search=search_answer("X (band)"))
+        get.pages = {"X (band)": page_answer("X (band)", "X is a band.")}
+        got = info.Lookup(get=self.call(get)).artist_wiki(
+            {"albumartist": "X", "musicbrainz_artistid": RADIOHEAD})
+        self.assertEqual(got["wiki"]["title"], "X (band)")
+
+    def test_wikidata_failing_then_search(self):
         import urllib.error
-        h = email.message.Message()
-        if retry_after is not None:
-            h["Retry-After"] = str(retry_after)
-        return urllib.error.HTTPError("https://musicbrainz.org/x", 503, "Service Temporarily Unavailable", h, None)
-
-    def test_503_is_retried_with_pauses(self):
-        calls, pauses = [], []
+        wiki = WikiGet(search_answer("X (band)"), {"X (band)": page_answer("X (band)", "X is a band.")})
 
         def get(url):
-            calls.append(url)
-            if "musicbrainz" in url and len(calls) <= 2:
-                raise self.busy()
-            return j({"artists": [{"id": "dylan", "name": "Bob Dylan", "score": 100}]}) if "/artist?" in url else None
-        look = info.Lookup(get=get, mb_limit=NoWait(), sleep=pauses.append)
-        self.assertEqual(look.artist_id({"albumartist": "Bob Dylan"}), "dylan")
-        self.assertEqual(pauses, [2.0, 4.0])
+            if "wikidata.org" in url:
+                raise urllib.error.HTTPError(url, 500, "oops", None, None)
+            return wiki(url)
+        got = info.Lookup(get=get).artist_wiki({"albumartist": "X", "musicbrainz_artistid": RADIOHEAD})
+        self.assertEqual(got["wiki"]["title"], "X (band)")
 
-    def test_retry_after_header_and_giving_up(self):
-        pauses = []
-
-        def get(url):
-            raise self.busy(retry_after=5)
-        look = info.Lookup(get=get, mb_limit=NoWait(), sleep=pauses.append)
-        with self.assertRaises(info.Busy):
-            look.artist_id({"albumartist": "Bob Dylan"})
-        self.assertEqual(pauses, [5.0, 5.0, 6.0])  # Retry-After, but at least 2, 4, 6 s
-        self.assertEqual(len(pauses), info.MB_RETRIES)
-
-    def test_other_http_errors_are_not_retried(self):
-        import urllib.error
-        pauses = []
-
-        def get(url):
-            raise urllib.error.HTTPError(url, 400, "Bad Request", None, None)
-        with self.assertRaises(urllib.error.HTTPError):
-            info.Lookup(get=get, mb_limit=NoWait(), sleep=pauses.append).artist_id({"albumartist": "X"})
-        self.assertEqual(pauses, [])
-
-    def test_two_threads_never_ask_musicbrainz_at_once(self):
-        import threading
-        import time as _t
-        active, worst = [0], [0]
-        lock = threading.Lock()
-
-        def get(url):
-            with lock:
-                active[0] += 1
-                worst[0] = max(worst[0], active[0])
-            _t.sleep(0.05)
-            with lock:
-                active[0] -= 1
-            return j({"artists": [], "release-groups": []})
-        look = info.Lookup(get=get, mb_limit=NoWait())
-        ts = [threading.Thread(target=look.artist_id, args=({"albumartist": "A"},)),
-              threading.Thread(target=look.album_id, args=({"albumartist": "A", "album": "B"},))]
-        for t in ts:
-            t.start()
-        for t in ts:
-            t.join()
-        self.assertEqual(worst[0], 1)
-
-
-class TestAlbumCandidates(unittest.TestCase):
-    def test_same_title_twice_the_one_with_an_article_wins(self):
-        get = FakeGet([
-            (lambda u: "/ws/2/release-group?" in u, j({"release-groups": [
-                {"id": "bare", "title": "Highway 61 Revisited", "score": 100},
-                {"id": "linked", "title": "Highway 61 Revisited", "score": 100},
-                {"id": "other", "title": "Highway 61 Revisited Again", "score": 93}]})),
-            (lambda u: "/ws/2/release-group/bare?" in u, j({"relations": []})),
-            (lambda u: "/ws/2/release-group/linked?" in u, j({"relations": [
-                {"type": "wikidata", "url": {"resource": "https://www.wikidata.org/wiki/Q217211"}}]})),
-            (lambda u: "wikidata.org" in u, j({"entities": {"Q217211": {"sitelinks": {
-                "enwiki": {"title": "Highway 61 Revisited"}}}}})),
-            (lambda u: "en.wikipedia.org" in u, j({"query": {"pages": [{"title": "Highway 61 Revisited",
-                                                                      "extract": "The sixth album."}]}}))])
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki(
-            {"albumartist": "Bob Dylan", "album": "Highway 61 Revisited"})
-        self.assertEqual((got["mbid"], got["wiki"]["paragraphs"]), ("linked", ["The sixth album."]))
-
-    def test_none_has_an_article(self):
-        get = FakeGet([(lambda u: "/ws/2/release-group?" in u, j({"release-groups": [
-                           {"id": "a", "title": "X", "score": 100}, {"id": "b", "title": "X", "score": 90}]})),
-                       (lambda u: "/ws/2/release-group/" in u, j({"relations": []}))])
-        got = info.Lookup(get=get, mb_limit=NoWait()).album_wiki({"albumartist": "Y", "album": "X"})
-        self.assertEqual(got, {"wiki": None, "mbid": "a"})
+    def test_no_or_odd_id_is_not_sent(self):
+        for mbid in ("", "x", "a74b1b7f AND haswbstatement:P31=Q5 0000000000000"):
+            get = FakeGet([])
+            self.assertIsNone(info.Lookup(get=get).wiki_by_wikidata("artist", mbid))
+            self.assertEqual(get.urls, [])
 
 
 class TestSimilarMarkup(unittest.TestCase):

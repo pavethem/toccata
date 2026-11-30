@@ -56,6 +56,7 @@ class TestUrls(unittest.TestCase):
     def test_user_agent_says_nothing_about_the_user(self):
         self.assertTrue(cs.USER_AGENT.startswith("Toccata/"))
         self.assertNotIn("@", cs.USER_AGENT)
+        self.assertIn("https://", cs.USER_AGENT)  # contact URL: Wikipedia throttles agents without one
 
 
 class TestSearch(unittest.TestCase):

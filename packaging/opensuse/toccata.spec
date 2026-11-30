@@ -4,7 +4,7 @@
 # tarball, fills in the version and calls rpmbuild).
 #
 Name:           toccata
-Version:        1.0.7
+Version:        1.0.8
 Release:        1
 Summary:        GTK4/libadwaita MPD client with Cantata-style tag editing
 License:        GPL-2.0-or-later
@@ -81,6 +81,12 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t . -q
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.toccata-symbolic.svg
 
 %changelog
+* Mon Nov 30 2026 Tino
+- 1.0.8: Info view finds Wikipedia articles without MusicBrainz (Wikidata
+  for MusicBrainz ids in the tags, else Wikipedia's search): well under a
+  second instead of 13-28 s; User-Agent with the project URL (Wikipedia
+  throttled the old one)
+
 * Sun Nov 29 2026 Tino
 - 1.0.7: Ctrl+click in the artist list shows several artists' albums
   together, sorted by date; drag and the right-click menu act on all of

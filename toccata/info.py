@@ -4,17 +4,14 @@ Wikipedia text on the album artist and the album, similar artists (Last.fm), lyr
 No GTK. Network access goes through an injected `get(url) -> bytes` (urllib in the
 app, canned answers in tests), on a worker thread.
 
-Finding the right Wikipedia article: by name alone a search often hits the wrong
-page (a band called "Low"), so the way is MusicBrainz -> Wikidata -> Wikipedia:
-MusicBrainz ids from the file's tags when present (Picard writes them), else a
-MusicBrainz search that only accepts an exact name match; MusicBrainz links the
-artist / release group to its Wikidata item, whose sitelinks name the article in
-English (the interface is English-only, user 2026-11-11), lead section only.
-When MusicBrainz is busy or has neither the artist / album nor any link for it, a
-Wikipedia search as in Cantata, with checks (see "Wikipedia search" below). Only
-artist, album and track names (or MusicBrainz ids) are sent;
-requests identify as Toccata (coversearch.USER_AGENT). MusicBrainz: one request per
-second (coversearch's RateLimit).
+Finding the right Wikipedia article (English, lead section only; the interface is
+English-only, user 2026-11-11), without MusicBrainz (user 2026-11-30: "way too long";
+its servers answered 503 to nearly every request, each retry cost seconds):
+1. MusicBrainz ids in the file's tags (Picard writes them): the Wikidata item with that
+   id (P434 artist, P436 release group), its sitelinks name the article.
+2. Else a Wikipedia search as in Cantata, with checks (see "Wikipedia search" below).
+Nothing found: "no article". Only artist and album names (or MusicBrainz ids) are sent;
+requests identify as Toccata (coversearch.USER_AGENT).
 
 Lyrics (own design, 2026-11-11; Cantata's lyrics fetching is broken): the file's own
 tags (tags.read_lyrics), a .lrc / .txt file next to it, then LRCLIB (lrclib.net:
@@ -24,31 +21,18 @@ import hashlib
 import json
 import os
 import re
-import threading
 import time
 import unicodedata
 import urllib.error
 import urllib.parse
 
 from . import lastfm
-from .coversearch import RateLimit, http_get
+from .coversearch import http_get
 
 TEXT_MAX = 2 * 1024 * 1024
-_MB = "https://musicbrainz.org/ws/2/"
-_MB_LIMIT = RateLimit()
-# The Info view looks up artist and album on two threads; MusicBrainz requests must
-# still go one at a time (its rule: 1 per second; RateLimit itself is not thread-safe).
-_MB_LOCK = threading.Lock()
-MB_RETRIES = 3  # after a 503 ("busy": rate limit or its search servers shedding load)
-
-
-class Busy(Exception):
-    """MusicBrainz kept answering 503 (busy)."""
-
-
 class _NoArticle:
-    """MusicBrainz links the entity to Wikipedia / Wikidata, but not in a wanted
-    language. False like None."""
+    """Wikidata has the artist / album, but no article in a wanted language. False
+    like None."""
     __slots__ = ()
 
     def __bool__(self):
@@ -79,10 +63,6 @@ def norm(name):
     return re.sub(r"^the ", "", text)
 
 
-def _lucene(text):
-    return '"' + (text or "").replace("\\", "\\\\").replace('"', '\\"') + '"'
-
-
 def song_artist(song):
     return song.get("albumartist") or song.get("artist") or ""
 
@@ -97,66 +77,23 @@ def first_tag(song, *keys):
     return ""
 
 
-# -- MusicBrainz ------------------------------------------------------------------------
-
-def mb_artist_search_url(name):
-    return _MB + "artist?" + urllib.parse.urlencode({"query": "artist:" + _lucene(name), "fmt": "json", "limit": 10})
-
-
-def parse_mb_artist_search(data, name):
-    """Ids of artists whose name (or an alias) is exactly `name`, best first."""
-    want = norm(name)
-    out = []
-    for a in json.loads(data).get("artists", []):
-        names = [a.get("name", ""), a.get("sort-name", "")] + [x.get("name", "") for x in a.get("aliases") or []]
-        if any(norm(n) == want for n in names if n):
-            out.append((-int(a.get("score", 0)), a["id"]))
-    return [i for _, i in sorted(out, key=lambda t: t[0])]
-
-
-def mb_rg_search_url(album, artist="", artist_id=""):
-    q = "releasegroup:" + _lucene(album)
-    if artist_id:
-        q += " AND arid:" + artist_id
-    elif artist:
-        q += " AND artist:" + _lucene(artist)
-    return _MB + "release-group?" + urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 10})
-
-
-def parse_mb_rg_search(data, album):
-    """Ids of release groups titled exactly `album`, best first."""
-    want = norm(album)
-    out = [(-int(rg.get("score", 0)), rg["id"]) for rg in json.loads(data).get("release-groups", [])
-           if norm(rg.get("title", "")) == want]
-    return [i for _, i in sorted(out, key=lambda t: t[0])]
-
-
-def mb_lookup_url(kind, mbid, inc="url-rels"):
-    return f"{_MB}{kind}/{urllib.parse.quote(mbid)}?" + urllib.parse.urlencode({"inc": inc, "fmt": "json"})
-
-
-def parse_release_group_of(data):
-    """The release group id of a release (MUSICBRAINZ_ALBUMID is a release id)."""
-    return (json.loads(data).get("release-group") or {}).get("id")
-
-
-def parse_links(data):
-    """(wikidata id or None, {lang: title} of direct Wikipedia links) of an MB entity."""
-    qid, wiki = None, {}
-    for rel in json.loads(data).get("relations") or []:
-        url = (rel.get("url") or {}).get("resource", "")
-        if rel.get("type") == "wikidata":
-            m = re.search(r"/(Q\d+)$", url)
-            if m:
-                qid = m.group(1)
-        elif rel.get("type") == "wikipedia":
-            m = re.match(r"https?://([a-z-]+)\.wikipedia\.org/wiki/(.+)$", url)
-            if m:
-                wiki[m.group(1)] = urllib.parse.unquote(m.group(2)).replace("_", " ")
-    return qid, wiki
-
-
 # -- Wikidata / Wikipedia ---------------------------------------------------------------
+
+_MBID = re.compile(r"[0-9a-fA-F-]{36}")
+WIKIDATA_PROPS = {"artist": "P434", "album": "P436"}  # MusicBrainz artist / release group ID
+
+
+def wikidata_by_mbid_url(prop, mbid):
+    return "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(
+        {"action": "query", "list": "search", "srsearch": f"haswbstatement:{prop}={mbid}", "srprop": "",
+         "srlimit": 5, "format": "json", "formatversion": 2})
+
+
+def parse_wikidata_search(data):
+    """Item ids (Q...) of a Wikidata search, best first."""
+    return [p["title"] for p in (json.loads(data).get("query") or {}).get("search") or []
+            if re.fullmatch(r"Q\d+", p.get("title", ""))]
+
 
 def wikidata_url(qid):
     return "https://www.wikidata.org/w/api.php?" + urllib.parse.urlencode(
@@ -209,8 +146,8 @@ def parse_extract(data):
     return out
 
 
-# -- Wikipedia search (the fallback, Cantata's way) ---------------------------------------
-# When MusicBrainz is busy or knows nothing about the artist / album, the article is
+# -- Wikipedia search (Cantata's way) -----------------------------------------------------
+# Without MusicBrainz ids in the tags (or no Wikidata item for them), the article is
 # found as Cantata does (context/wikipediaengine.cpp): a Wikipedia full-text search,
 # then an exact title, "Name (band)" style first. Cantata then takes a plain "Name" as
 # well, which tried live (2026-11-21) gave a name page for "James" and the wrong
@@ -435,36 +372,13 @@ def lyrics_result(text, source):
 # -- the lookups (run on a worker thread) ------------------------------------------------
 
 class Lookup:
-    """One lookup context: get(), the MusicBrainz rate limit, the cache."""
+    """One lookup context: get(), the cache."""
 
-    def __init__(self, get=get_text, cache=None, mb_limit=_MB_LIMIT, langs=("en",), lastfm_key="",
-                 sleep=time.sleep, lastfm_guard=None):
+    def __init__(self, get=get_text, cache=None, langs=("en",), lastfm_key="", lastfm_guard=None):
         # langs: Wikipedia languages to try; English only (the interface is English, user 2026-11-11)
-        self.get, self.cache, self.mb_limit = get, cache, mb_limit
+        self.get, self.cache = get, cache
         self.langs, self.lastfm_key = list(langs), lastfm_key
-        self.sleep = sleep
         self.lastfm_guard = lastfm_guard or lastfm.GUARD
-
-    def _mb(self, url):
-        """A MusicBrainz request: one at a time over all threads, at most one per
-        second; a 503 is retried after a pause (Retry-After if given, else 2, 4, 6 s).
-        Seen 2026-11-11: MusicBrainz' search servers answered 503 ("search-shed")
-        to single requests; the first version gave up at once."""
-        with _MB_LOCK:
-            for attempt in range(MB_RETRIES + 1):
-                self.mb_limit.wait()
-                try:
-                    return self.get(url)
-                except urllib.error.HTTPError as e:
-                    if e.code not in (503, 429) or attempt == MB_RETRIES:
-                        if e.code in (503, 429):
-                            raise Busy("MusicBrainz is busy right now") from e
-                        raise
-                    try:
-                        delay = float((e.headers or {}).get("Retry-After") or 0)
-                    except (TypeError, ValueError):
-                        delay = 0
-                    self.sleep(min(max(delay, 2.0 * (attempt + 1)), 30))
 
     def _cached(self, key, compute, ttl):
         if self.cache is not None:
@@ -476,69 +390,38 @@ class Lookup:
             self.cache.put(key, value)
         return value
 
-    # artist
-    def artist_id(self, song):
-        mbid = first_tag(song, "musicbrainz_albumartistid", "musicbrainz_artistid")
-        if mbid:
-            return mbid
-        name = song_artist(song)
-        if not name:
-            return None
-        data = self._mb(mb_artist_search_url(name))
-        ids = parse_mb_artist_search(data, name) if data else []
-        if len(ids) > 1 and song.get("album"):
-            for cand in ids[:3]:  # same name: the one with this album
-                data = self._mb(mb_rg_search_url(song["album"], artist_id=cand))
-                if data and parse_mb_rg_search(data, song["album"]):
-                    return cand
-        return ids[0] if ids else None
-
-    def album_id(self, song, artist_id=None):
-        ids = self.album_ids(song, artist_id)
-        return ids[0] if ids else None
-
-    def album_ids(self, song, artist_id=None):
-        """Release group candidates, best first: from the tags (one), else the
-        search's exact title matches (MusicBrainz often has the same album twice, one
-        without links: "Highway 61 Revisited", 2026-11-11)."""
-        rg = first_tag(song, "musicbrainz_releasegroupid")
-        if rg:
-            return [rg]
-        rel = first_tag(song, "musicbrainz_albumid")
-        if rel:
-            data = self._mb(mb_lookup_url("release", rel, "release-groups"))
-            rg = parse_release_group_of(data) if data else None
-            if rg:
-                return [rg]
-        album = song.get("album")
-        if not album:
-            return []
-        data = self._mb(mb_rg_search_url(album, song_artist(song), artist_id or ""))
-        return parse_mb_rg_search(data, album) if data else []
-
-    def _wiki_of(self, kind, mbid):
-        """{"lang", "title", "url", "paragraphs"} (the article's lead) for an MB artist /
-        release group, or None; NO_ARTICLE when MusicBrainz links it to Wikidata or
-        Wikipedia but not in a wanted language (then the search would only find a
-        namesake)."""
-        data = self._mb(mb_lookup_url(kind, mbid))
-        if not data:
-            return None
-        qid, titles = parse_links(data)
-        linked = bool(qid or titles)
-        if qid:
-            wd = self.get(wikidata_url(qid))
-            if wd:
-                titles = {**titles, **parse_sitelinks(wd, qid)}
+    def _article(self, titles):
+        """The lead of the first wanted language's article in {lang: title}, or None."""
         pick = pick_article(titles, self.langs)
         if not pick:
-            return NO_ARTICLE if linked else None
+            return None
         lang, title = pick
         page = self.get(wikipedia_url(lang, title))
         paragraphs = parse_extract(page) if page else []
         if not paragraphs:
             return None
         return {"lang": lang, "title": title, "url": article_link(lang, title), "paragraphs": paragraphs}
+
+    def wiki_by_wikidata(self, kind, mbid):
+        """The article of the Wikidata item that carries this MusicBrainz id (~0.2 s). None when Wikidata has no such item (or fails),
+        NO_ARTICLE when it has one without an article in a wanted language."""
+        if not mbid or not _MBID.fullmatch(mbid):
+            return None
+        try:
+            data = self.get(wikidata_by_mbid_url(WIKIDATA_PROPS[kind], mbid.lower()))
+            qids = parse_wikidata_search(data)[:3] if data else []
+            if not qids:
+                return None
+            wd = self.get(wikidata_url("|".join(qids)))
+        except (OSError, ValueError):  # (urllib errors are OSErrors) Wikidata down: the next way
+            return None
+        if not wd:
+            return None
+        for qid in qids:  # (OK Computer has two items: the album and a reissue)
+            wiki = self._article(parse_sitelinks(wd, qid))
+            if wiki:
+                return wiki
+        return NO_ARTICLE
 
     def wiki_by_search(self, kind, song):
         """The article found Cantata's way (see search_candidates), checked; or None."""
@@ -559,48 +442,24 @@ class Lookup:
                     return {"lang": lang, "title": title, "url": article_link(lang, title), "paragraphs": paragraphs}
         return None
 
-    def _or_search(self, kind, song, key, compute):
-        """compute() through the cache; when MusicBrainz is busy, the search instead
-        (not cached: MusicBrainz is asked again next time). Still nothing: Busy."""
-        try:
-            return self._cached(key, compute, ttl=30 * 86400)
-        except Busy:
-            try:
-                wiki = self.wiki_by_search(kind, song)
-            except Exception:
-                wiki = None  # (Wikipedia failing too: say that MusicBrainz is busy)
-            if wiki:
-                return {"wiki": wiki, "mbid": None}
-            raise
+    def _find(self, kind, song, tag_id):
+        """{"wiki": article or None}: Wikidata by the tag's MusicBrainz id, else the
+        search. Errors (Wikipedia unreachable) are raised, not cached."""
+        wiki = self.wiki_by_wikidata(kind, tag_id)
+        if wiki is NO_ARTICLE:  # known, but no English article: a search would find a namesake
+            return {"wiki": None}
+        return {"wiki": wiki or self.wiki_by_search(kind, song)}
 
     def artist_wiki(self, song):
-        name = song_artist(song)
-        key = ("artist-wiki", 3, norm(name), first_tag(song, "musicbrainz_albumartistid", "musicbrainz_artistid"),
-               tuple(self.langs))
+        tag_id = first_tag(song, "musicbrainz_albumartistid", "musicbrainz_artistid")
+        key = ("artist-wiki", 3, norm(song_artist(song)), tag_id, tuple(self.langs))
+        return self._cached(key, lambda: self._find("artist", song, tag_id), ttl=30 * 86400)
 
-        def compute():
-            mbid = self.artist_id(song)
-            wiki = self._wiki_of("artist", mbid) if mbid else None
-            if wiki is None:  # MusicBrainz does not know it, or has no link for it
-                wiki = self.wiki_by_search("artist", song)
-            return {"wiki": wiki or None, "mbid": mbid}
-        return self._or_search("artist", song, key, compute)
-
-    def album_wiki(self, song, artist_id=None):
+    def album_wiki(self, song):
         key = ("album-wiki", 4, norm(song_artist(song)), norm(song.get("album", "")),
                first_tag(song, "musicbrainz_releasegroupid", "musicbrainz_albumid"), tuple(self.langs))
-
-        def compute():
-            ids = self.album_ids(song, artist_id)
-            linked = False
-            for rg in ids[:3]:  # the first one that leads to an article
-                wiki = self._wiki_of("release-group", rg)
-                if wiki:
-                    return {"wiki": wiki, "mbid": rg}
-                linked = linked or wiki is NO_ARTICLE
-            wiki = None if linked else self.wiki_by_search("album", song)
-            return {"wiki": wiki, "mbid": ids[0] if ids else None}
-        return self._or_search("album", song, key, compute)
+        return self._cached(key, lambda: self._find("album", song, first_tag(song, "musicbrainz_releasegroupid")),
+                            ttl=30 * 86400)
 
     def similar(self, artist):
         if not self.lastfm_key:
