@@ -2505,7 +2505,6 @@ class PlaylistsPage:
                           resize_start_child=False, resize_end_child=True,
                           shrink_start_child=False, shrink_end_child=False)
         split.set_start_child(self.pl_left)
-        split.set_end_child(self.pl_right)
         self.pl_split = split
 
         bar = Gtk.ActionBar()
@@ -2544,11 +2543,14 @@ class PlaylistsPage:
         bar.pack_end(self.p_more)
         bar.pack_end(self.p_remove)
 
-        page = Adw.ToolbarView()
-        page.set_content(split)
-        page.add_bottom_bar(bar)
+        # The bar sits under the track list only (as in the Artists view), so its
+        # buttons line up with the playlist instead of the window's left edge.
+        right = Adw.ToolbarView()
+        right.set_content(self.pl_right)
+        right.add_bottom_bar(bar)
+        split.set_end_child(right)
         self._pl_update_actions()
-        return page
+        return split
 
     def _setup_playlist_row(self, _factory, item):
         label = Gtk.Label(xalign=0, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12,
