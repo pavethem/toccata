@@ -1531,6 +1531,18 @@ def _watch_user_scroll(scroller, pin_getter):
     scroller.add_controller(keys)
 
 
+def _stop_kinetic(view):
+    """Stop a kinetic glide (touchpad fling) of the ScrolledWindow around `view`.
+    The glide sets the scroll value every frame until it ends, so a programmatic
+    scroll during it fought it: "Show the playing track" right after a fling made the
+    queue flicker between both positions and end where the glide wanted (user report
+    2026-12-02). Turning kinetic scrolling off cancels the glide (GTK)."""
+    scroller = view.get_ancestor(Gtk.ScrolledWindow)
+    if scroller is not None and scroller.get_kinetic_scrolling():
+        scroller.set_kinetic_scrolling(False)
+        scroller.set_kinetic_scrolling(True)
+
+
 def _pin_user_input_end(pin):
     if pin is not None:
         pin["user"] = time.monotonic() + USER_SCROLL_HOLD
@@ -5750,6 +5762,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         if not (self.queue_view.get_mapped() and self.queue_view.get_height() > 0):
             return  # scrolling an unallocated ListView trips a GTK assertion
         self.queue_user_scrolled()  # the user's own move: the top pin must not undo it
+        _stop_kinetic(self.queue_view)  # a running fling would drag the list away again
         self.queue_view.scroll_to(idx, Gtk.ListScrollFlags.NONE, None)  # brings it to an edge
         # Centre it once the list has laid the row out there. That can take a few
         # frames after a long jump (the row widget does not exist yet, and GTK's
