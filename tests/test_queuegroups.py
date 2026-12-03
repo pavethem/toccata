@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.queuegroups import (arrow_animates, drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
+from toccata.queuegroups import (queue_summary, arrow_animates, drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
                                      track_title)
 
 
@@ -135,3 +135,14 @@ class TestShownRow(unittest.TestCase):
         R = self.Row
         self.assertIsNone(shown_row([R(), R()], R()))
         self.assertIsNone(shown_row([R(object())], R(object())))
+
+
+class TestQueueSummary(unittest.TestCase):
+    def test_total(self):
+        songs = [{"duration": "200.5"}, {"time": "3400"}, {"file": "http://stream"}]
+        self.assertEqual(queue_summary(songs), "3 Tracks (1:00:00)")
+
+    def test_one_and_empty(self):
+        self.assertEqual(queue_summary([{"duration": "65"}]), "1 Track (1:05)")
+        self.assertEqual(queue_summary([{"file": "http://stream"}]), "1 Track")
+        self.assertEqual(queue_summary([]), "")

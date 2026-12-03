@@ -4,7 +4,7 @@
 # tarball, fills in the version and calls rpmbuild).
 #
 Name:           toccata
-Version:        1.0.10
+Version:        1.0.11
 Release:        1
 Summary:        GTK4/libadwaita MPD client with Cantata-style tag editing
 License:        GPL-2.0-or-later
@@ -81,6 +81,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t . -q
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.toccata-symbolic.svg
 
 %changelog
+* Thu Dec 03 2026 Tino
+- 1.0.11: The queue shows its total, like Cantata ("345 Tracks (23:45:10)"),
+  next to its title
+
 * Wed Dec 02 2026 Tino
 - 1.0.10: Show the playing track works right after a touchpad fling (the
   kinetic glide made the queue flicker and stop in the wrong place)

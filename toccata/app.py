@@ -3893,6 +3893,16 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self.qfilter_bar.connect("notify::search-mode-enabled", self._on_qfilter_mode)
         qpage.add_top_bar(self.qfilter_bar)
         queue_pane = self._titled_pane("Queue", qpage)
+        # total of the whole queue, like Cantata ("345 Tracks (23:45:10)"), next to the
+        # title: the bottom bar has no room for it in a narrow window
+        heading = queue_pane.title_box.get_first_child()
+        heading.set_hexpand(False)
+        heading.set_margin_end(0)
+        self.queue_info = Gtk.Label(xalign=0, hexpand=True, ellipsize=Pango.EllipsizeMode.END,
+                                    margin_start=8, margin_end=6, tooltip_text="Tracks in the queue (total time)")
+        self.queue_info.add_css_class("dim-label")
+        self.queue_info.add_css_class("numeric")
+        queue_pane.title_box.append(self.queue_info)
         qmenu = Gio.Menu()
         qmenu.append("Group Albums", "win.queue-grouped")
         qmenu.append("Compact Rows", "win.queue-compact")
@@ -4353,6 +4363,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self._queue_rows = []
         self._album_items = {}
         self._queue_songs = []
+        self.queue_info.set_text("")
         self._queue_groups = []
         self.collapsed_groups = set()
         self._queue_by_id = {}
@@ -4590,6 +4601,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
                 song.row.refresh_texts()
         self._apply_marks()  # the new song objects start unmarked
         self._update_qfilter_count()
+        self.queue_info.set_text(queuegroups.queue_summary([s.data for s in songs]))
         pos, self._queue_select_after = self._queue_select_after, None
         n = self.queue_sel.get_n_items()
         if pos is not None and n:

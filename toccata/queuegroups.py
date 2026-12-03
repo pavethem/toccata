@@ -51,9 +51,18 @@ class Group:
 
     def summary(self):
         """'12 Tracks (48:00)': the header subtitle and the collapsed row."""
-        n = self.n
-        text = f"{n} Track{'s' if n != 1 else ''}"
-        return f"{text} ({format_duration(self.duration)})" if self.duration else text
+        return tracks_summary(self.n, self.duration)
+
+
+def tracks_summary(n, duration):
+    """'12 Tracks (48:00)'; without the time when it is unknown (streams)."""
+    text = f"{n} Track{'s' if n != 1 else ''}"
+    return f"{text} ({format_duration(duration)})" if duration else text
+
+
+def queue_summary(songs):
+    """The queue's total, like Cantata's: '345 Tracks (23:45:10)'; '' when empty."""
+    return tracks_summary(len(songs), sum(_seconds(s) for s in songs)) if songs else ""
 
 
 def header_title(song):
