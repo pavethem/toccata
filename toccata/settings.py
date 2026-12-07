@@ -68,7 +68,6 @@ class Settings:
     albums_sort: str = "added"       # Albums view: "added" / "artist" / "title" / "year"
     ignore_prefixes: list = field(default_factory=lambda: ["The"])  # sorted as "Beatles, The"
     composer_genres: list = field(default_factory=list)  # these genres' songs go under their composer
-    lastfm_api_key: str = ""         # the user's own Last.fm key (cover search, similar artists; "" = Toccata's built-in key)
     genre: str = ""                  # library genre filter ("" = All Genres)
     tray_icon: bool = True           # show a tray icon (needs a tray, e.g. GNOME's AppIndicator extension)
     close_to_tray: bool = True       # closing the window hides it to the tray (Quit from the tray menu)
@@ -112,9 +111,6 @@ def _clean(data):
     if isinstance(v, list) and all(isinstance(x, str) for x in v):
         from .library import parse_genres
         s.composer_genres = list(parse_genres(",".join(v)))
-    v = data.get("lastfm_api_key")
-    if isinstance(v, str) and len(v) <= 100 and v.strip().isalnum():
-        s.lastfm_api_key = v.strip()
     v = data.get("genre")
     if isinstance(v, str) and len(v) <= 1000:
         s.genre = v

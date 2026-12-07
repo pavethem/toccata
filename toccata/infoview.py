@@ -1,6 +1,6 @@
 """The Info view (like Cantata's context view): three columns about the song in use.
 
-Left: the album artist (Wikipedia, similar artists via Last.fm, the artist's albums in
+Left: the album artist (Wikipedia, similar artists from ListenBrainz and Deezer, the artist's albums in
 the library). Middle: the album (cover, Wikipedia, its tracks). Right: lyrics, synced
 ones follow the song. Lookups run on worker threads (info.Lookup) and are only made
 while the view is shown; results come back through GLib.idle_add and are dropped if
@@ -18,7 +18,6 @@ gi.require_version("Adw", "1")
 from gi.repository import Adw, GLib, Graphene, Gtk, Pango  # noqa: E402
 
 from . import info  # noqa: E402
-from . import lastfm  # noqa: E402
 from . import tags as taglib  # noqa: E402
 
 CACHE_DIR = os.path.join(GLib.get_user_cache_dir(), "toccata", "info")
@@ -76,7 +75,8 @@ class InfoView(Gtk.Box):
         self._win = window
         self._song = {}
         self._keys = {"artist": None, "album": None, "lyrics": None}
-        self._gen = {"artist": 0, "similar": 0, "album": 0, "lyrics": 0}
+        self._gen = {"artist": 0, "similar": 0, "similar-lb": 0, "album": 0, "lyrics": 0}
+        self._similar = {"lb": info.PENDING, "dz": info.PENDING}  # per source: PENDING, names or the error
         self._synced = []          # [(seconds, line)] of the shown lyrics, if synced
         self.lyrics_label = None   # synced lyrics: one selectable label, current line in markup
         self._lyrics_dragging = False
@@ -186,8 +186,7 @@ class InfoView(Gtk.Box):
 
     # -- worker plumbing ---------------------------------------------------------------
     def _lookup(self):
-        s = self._win.settings
-        return info.Lookup(get=self.get, cache=self._cache, lastfm_key=lastfm.effective_key(s.lastfm_api_key))  # English Wikipedia
+        return info.Lookup(get=self.get, cache=self._cache)  # English Wikipedia
 
     def _run(self, part, fn, done):
         """fn() on a worker thread, done(result, error) on the main thread, dropped if
@@ -209,7 +208,7 @@ class InfoView(Gtk.Box):
         self.artist_title.set_text(artist or "Unknown artist")
         self._wiki_status(self.artist_wiki, "Looking for an article on Wikipedia…")
         self.similar_box.set_text("")
-        self.similar_note.set_text("")
+        self.similar_note.set_text("Looking for similar artists…")
         _clear(self.albums_box)
         for w in (self.similar_head, self.similar_box, self.similar_note, self.albums_head):
             w.set_visible(True)  # (hidden while nothing was playing)
@@ -219,9 +218,12 @@ class InfoView(Gtk.Box):
         def fn():
             return look.artist_wiki(song) if artist else {"wiki": None}
         self._run("artist", fn, self._artist_done)
-        # Last.fm on its own thread: a slow or failing Wikipedia must neither delay nor
-        # hide the similar artists
-        self._run("similar", lambda: look.similar(artist) if artist else None, self._show_similar)
+        # similar artists on their own threads, Deezer and ListenBrainz (via MusicBrainz:
+        # may be slow) apart: a slow or failing Wikipedia or MusicBrainz must neither
+        # delay nor hide the others; the line is redrawn as each answers
+        self._similar = {"lb": info.PENDING, "dz": info.PENDING}
+        self._run("similar", lambda: look.similar(artist) if artist else [], lambda r, e: self._show_similar("dz", r, e))
+        self._run("similar-lb", lambda: look.similar_listenbrainz(song), lambda r, e: self._show_similar("lb", r, e))
         self._load_library_albums(artist)
 
     def _artist_done(self, result, error):
@@ -230,21 +232,15 @@ class InfoView(Gtk.Box):
             return
         self._show_wiki(self.artist_wiki, result.get("wiki"), "No Wikipedia article found for this artist.")
 
-    def _show_similar(self, names, error):
-        self.similar_box.set_text("")
-        if error is not None:
-            # Limited says itself that it is Last.fm and when it is asked again
-            self.similar_note.set_text(str(error) if isinstance(error, lastfm.Limited) else f"Last.fm: {error}")
-            return
-        if names is None:
-            self.similar_note.set_text("Similar artists come from Last.fm and need your Last.fm API key "
-                                       "(Preferences → Cover Search).")
-            return
-        if not names:
-            self.similar_note.set_text("Last.fm knows no similar artists.")
-            return
-        self.similar_box.set_markup(info.similar_markup(names, self._win.library_artist_names()))
-        self.similar_note.set_text("From Last.fm. Artists in your library are links.")
+    def _show_similar(self, source, names, error):
+        self._similar[source] = error if error is not None else list(names or [])
+        names, note = info.similar_status(self._similar["lb"], self._similar["dz"],
+                                          getattr(self._win.settings, "ignore_prefixes", ()))
+        if names:
+            self.similar_box.set_markup(info.similar_markup(names, self._win.library_artist_names()))
+        else:
+            self.similar_box.set_text("")
+        self.similar_note.set_text(note)
 
     def _on_similar_link(self, _label, uri):
         if not uri.startswith(info.SIMILAR_LINK):

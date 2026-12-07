@@ -154,34 +154,18 @@ def main():
         yield 400
         report.append(("Choose File", "search closed", cover_win() is None, "file chooser for", opened))
         win.set_cover = real_set_cover
-        # Last.fm: the key from Preferences reaches the search, and the dialog says so
-        seen_keys = []
-        coversearch.search = lambda q, a="", b="", lastfm_key="", **k: (seen_keys.append(lastfm_key), ([good], []))[1]
+        # no Last.fm (2026-12-07): no key field in Preferences, the dialog names three sources
+        seen_kw = []
+        coversearch.search = lambda q, a="", b="", **k: (seen_kw.append(k), ([good], []))[1]
         prefs = appmod.SettingsDialog(win)
-        report.append(("prefs has Last.fm field", hasattr(prefs, "lastfm_row"), "empty", prefs.lastfm_row.get_text() == ""))
-        prefs.lastfm_row.set_text(" abc123DEF ")
+        report.append(("prefs without Last.fm field", not hasattr(prefs, "lastfm_row")))
         prefs._on_closed(prefs)
-        yield 500
-        report.append(("saved key", win.settings.lastfm_api_key))
+        yield 300
         win.search_cover_online(debut.album.tracks, debut.album.title)
         yield 800
         dlg = cover_win()
-        report.append(("dialog note", dlg.note.get_text() if dlg else None, "key used", seen_keys[-1:] ))
-        if dlg:
-            dlg.close()
-        yield 300
-        prefs = appmod.SettingsDialog(win)
-        prefs.lastfm_row.set_text("not a key!")
-        prefs._on_closed(prefs)
-        yield 300
-        report.append(("garbage key rejected", repr(win.settings.lastfm_api_key)))
-        # no own key: Toccata's built-in key is used, and Last.fm is listed as a source
-        appmod.lastfm.DEFAULT_API_KEY = "builtin0"
-        win.search_cover_online(debut.album.tracks, debut.album.title)
-        yield 800
-        dlg = cover_win()
-        report.append(("built-in key", seen_keys[-1:], "no 'add your key' hint",
-                       bool(dlg) and "add your API key" not in dlg.note.get_text()))
+        note = dlg.note.get_text() if dlg else ""
+        report.append(("dialog note", note, "no Last.fm", "Last.fm" not in note, "search kwargs", seen_kw[-1:]))
         if dlg:
             dlg.close()
         yield 300

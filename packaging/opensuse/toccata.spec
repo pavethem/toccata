@@ -4,7 +4,7 @@
 # tarball, fills in the version and calls rpmbuild).
 #
 Name:           toccata
-Version:        1.0.11
+Version:        1.0.12
 Release:        1
 Summary:        GTK4/libadwaita MPD client with Cantata-style tag editing
 License:        GPL-2.0-or-later
@@ -81,6 +81,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -t . -q
 %{_datadir}/icons/hicolor/symbolic/apps/io.github.toccata-symbolic.svg
 
 %changelog
+* Mon Dec 07 2026 Tino
+- 1.0.12: Last.fm removed (its API now needs a Pro subscription); similar
+  artists come from ListenBrainz and Deezer (no keys), up to 100, sorted A-Z
+
 * Thu Dec 03 2026 Tino
 - 1.0.11: The queue shows its total, like Cantata ("345 Tracks (23:45:10)"),
   next to its title

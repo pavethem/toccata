@@ -3,7 +3,6 @@ import unittest
 import urllib.parse
 
 from toccata import coversearch as cs
-from toccata import lastfm
 
 ITUNES = json.dumps({"resultCount": 2, "results": [
     {"artistName": "The Beatles", "collectionName": "Abbey Road",
@@ -119,64 +118,39 @@ class TestRateLimit(unittest.TestCase):
         rl.wait()
         self.assertEqual(slept, [0.7])
 
+    def test_spacing_holds_over_threads(self):
+        # shared by the cover search and the Info view (MB_LIMIT): two threads must
+        # not both see "free" and ask MusicBrainz at the same moment
+        import threading
+        import time
+        rl = cs.RateLimit(0.05)
+        times, lock = [], threading.Lock()
+
+        def call():
+            rl.wait()
+            with lock:
+                times.append(time.monotonic())
+        threads = [threading.Thread(target=call) for _ in range(5)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        times.sort()
+        self.assertTrue(all(b - a >= 0.045 for a, b in zip(times, times[1:])), [round(b - a, 3) for a, b in zip(times, times[1:])])
+
 
 if __name__ == "__main__":
     unittest.main()
 
 
-LASTFM = json.dumps({"results": {"albummatches": {"album": [
-    {"name": "Abbey Road", "artist": "The Beatles", "image": [
-        {"#text": "https://lastfm.example/i/u/34s/a.png", "size": "small"},
-        {"#text": "https://lastfm.example/i/u/174s/a.png", "size": "large"},
-        {"#text": "https://lastfm.example/i/u/300x300/a.png", "size": "extralarge"}]},
-    {"name": "Nothing", "artist": "Nobody", "image": [
-        {"#text": f"https://lastfm.example/i/u/300x300/{cs.LASTFM_PLACEHOLDER}.png", "size": "extralarge"}]},
-    {"name": "Empty", "artist": "X", "image": [{"#text": "", "size": "extralarge"}]}]}}}).encode()
-
-
-class TestLastfm(unittest.TestCase):
-    def test_parse_skips_placeholder_and_empty(self):
-        got = cs.parse_lastfm(LASTFM)
-        self.assertEqual([(c.album, c.thumb_url, c.full_url) for c in got],
-                         [("Abbey Road", "https://lastfm.example/i/u/174s/a.png", "https://lastfm.example/i/u/300x300/a.png")])
-
-    def test_single_match_as_object(self):
-        one = json.dumps({"results": {"albummatches": {"album": {"name": "A", "artist": "B", "image": [
-            {"#text": "https://x/300.png", "size": "extralarge"}]}}}}).encode()
-        self.assertEqual(len(cs.parse_lastfm(one)), 1)
-
-    def test_api_error_is_reported(self):
-        with self.assertRaises(ValueError) as e:
-            cs.parse_lastfm(json.dumps({"error": 10, "message": "Invalid API key"}).encode())
-        self.assertIn("Invalid API key", str(e.exception))
-
-    def test_url_has_the_key(self):
-        q = urllib.parse.parse_qs(urllib.parse.urlparse(cs.lastfm_url("abbey road", "KEY123")).query)
-        self.assertEqual((q["method"], q["album"], q["api_key"], q["format"]),
-                         (["album.search"], ["abbey road"], ["KEY123"], ["json"]))
-
-    def test_only_searched_with_a_key(self):
+class TestNoLastfm(unittest.TestCase):
+    def test_only_the_keyless_providers_are_asked(self):
         log = []
 
         def get(url):
             log.append(urllib.parse.urlparse(url).netloc)
-            return {"musicbrainz.org": MB, "api.deezer.com": DEEZER, "itunes.apple.com": ITUNES,
-                    "ws.audioscrobbler.com": LASTFM}[log[-1]]
-        cs.search("x", get=get, mb_limit=cs.RateLimit(0))
-        self.assertNotIn("ws.audioscrobbler.com", log)
-        log.clear()
-        found, errors = cs.search("x", get=get, mb_limit=cs.RateLimit(0), lastfm_key=" KEY ")
-        self.assertIn("ws.audioscrobbler.com", log)
-        self.assertIn("Last.fm", [c.provider for c in found])
-
-    def test_bad_key_does_not_break_the_others(self):
-        def get(url):
-            host = urllib.parse.urlparse(url).netloc
-            if host == "ws.audioscrobbler.com":
-                return json.dumps({"error": 10, "message": "Invalid API key"}).encode()
-            return {"musicbrainz.org": MB, "api.deezer.com": DEEZER, "itunes.apple.com": ITUNES}[host]
-        guard = lastfm.Guard(interval=0)  # own guard: the pause must not leak into other tests
-        found, errors = cs.search("x", get=get, mb_limit=cs.RateLimit(0), lastfm_key="bad", lastfm_guard=guard)
-        self.assertTrue(found)
-        self.assertEqual(errors, ["This Last.fm API key is invalid - asked again in 60 min"])
-        self.assertIsNotNone(guard.paused("bad"))
+            return {"musicbrainz.org": MB, "api.deezer.com": DEEZER, "itunes.apple.com": ITUNES}[log[-1]]
+        found, errors = cs.search("x", get=get, mb_limit=cs.RateLimit(0))
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(set(log)), ["api.deezer.com", "itunes.apple.com", "musicbrainz.org"])
+        self.assertEqual({c.provider for c in found}, {"Cover Art Archive", "Deezer", "iTunes"})

@@ -65,14 +65,27 @@ class TestParsers(unittest.TestCase):
         _, params = q(info.wikipedia_url("en", "Low (band)"))
         self.assertEqual((params["exintro"], params["explaintext"], params["titles"]), ("1", "1", "Low (band)"))
 
-    def test_lastfm_similar(self):
-        data = j({"similarartists": {"artist": [{"name": "Codeine", "match": "1"}, {"name": "Red House Painters"}]}})
-        self.assertEqual(info.parse_lastfm_similar(data), ["Codeine", "Red House Painters"])
-        with self.assertRaises(ValueError):
-            info.parse_lastfm_similar(j({"error": 10, "message": "Invalid API key"}))
-        _, params = q(info.lastfm_similar_url("Low", "KEY"))
-        self.assertEqual((params["method"], params["artist"], params["api_key"], params["limit"]),
-                         ("artist.getsimilar", "Low", "KEY", "100"))
+    def test_deezer_artist_exact_name_only(self):
+        data = j({"data": [{"id": 1, "name": "Lowe"}, {"id": 2, "name": "LOW"}, {"id": 3, "name": "Low"}]})
+        self.assertEqual(info.parse_deezer_artist(data, "Low"), 2)  # first exact match (norm), not the first hit
+        self.assertIsNone(info.parse_deezer_artist(j({"data": [{"id": 1, "name": "Lowe"}]}), "Low"))
+        self.assertIsNone(info.parse_deezer_artist(j({"data": []}), "Low"))
+        self.assertEqual(info.parse_deezer_artist(j({"data": [{"id": 7, "name": "The Beatles"}]}), "Beatles"), 7)
+        _, params = q(info.deezer_artist_url("Low & Co"))
+        self.assertEqual(params["q"], "Low & Co")
+
+    def test_deezer_related_drops_the_artist_and_repeats(self):
+        data = j({"data": [{"name": "Codeine"}, {"name": "Low"}, {"name": "Red House Painters"},
+                           {"name": "codeine"}, {"name": ""}, {"id": 9}]})
+        self.assertEqual(info.parse_deezer_related(data, "Low"), ["Codeine", "Red House Painters"])
+        self.assertEqual(info.deezer_related_url("1510"), "https://api.deezer.com/artist/1510/related?limit=100")
+
+    def test_deezer_error_answer(self):
+        quota = j({"error": {"type": "Exception", "message": "Quota limit exceeded", "code": 4}})
+        for parse in (info.parse_deezer_artist, info.parse_deezer_related):
+            with self.assertRaises(ValueError) as cm:
+                parse(quota, "Low")
+            self.assertIn("Quota", str(cm.exception))
 
 
 LRC = "[ar:Low]\n[00:01.50]First line\n[00:05.00][01:00.00]Chorus\n[00:09.25] Third \nno time\n"
@@ -219,11 +232,31 @@ class TestLookup(unittest.TestCase):
         finally:
             shutil.rmtree(d)
 
-    def test_similar_needs_a_key(self):
-        look = info.Lookup(get=FakeGet([]))
-        self.assertIsNone(look.similar("Low"))
-        get = FakeGet([(lambda u: "audioscrobbler" in u, j({"similarartists": {"artist": [{"name": "Codeine"}]}}))])
-        self.assertEqual(info.Lookup(get=get, lastfm_key="K").similar("Low"), ["Codeine"])
+    def test_similar_from_deezer(self):
+        get = FakeGet([(lambda u: "/search/artist?" in u, j({"data": [{"id": 42, "name": "Low"}]})),
+                       (lambda u: "/artist/42/related" in u, j({"data": [{"name": "Codeine"}, {"name": "Low"}]}))])
+        self.assertEqual(info.Lookup(get=get).similar("Low"), ["Codeine"])
+        self.assertFalse(any("audioscrobbler" in u for u in get.urls))
+        # unknown to Deezer: [] and no second request
+        get = FakeGet([(lambda u: "/search/artist?" in u, j({"data": [{"id": 1, "name": "Lowe"}]}))])
+        self.assertEqual(info.Lookup(get=get).similar("Low"), [])
+        self.assertEqual(len(get.urls), 1)
+        # nothing at all (get gives None): [] too
+        self.assertEqual(info.Lookup(get=FakeGet([])).similar("Low"), [])
+
+    def test_similar_errors_are_not_cached(self):
+        d = tempfile.mkdtemp()
+        try:
+            cache = info.Cache(d)
+            bad = FakeGet([(lambda u: True, j({"error": {"message": "Quota limit exceeded", "code": 4}}))])
+            with self.assertRaises(ValueError):
+                info.Lookup(get=bad, cache=cache).similar("Low")
+            good = FakeGet([(lambda u: "/search/artist?" in u, j({"data": [{"id": 42, "name": "Low"}]})),
+                            (lambda u: "/related" in u, j({"data": [{"name": "Codeine"}]}))])
+            self.assertEqual(info.Lookup(get=good, cache=cache).similar("Low"), ["Codeine"])
+            self.assertEqual(info.Lookup(get=FakeGet([]), cache=cache).similar("Low"), ["Codeine"])  # cached
+        finally:
+            shutil.rmtree(d)
 
     def test_online_lyrics_get_then_search(self):
         get = FakeGet([(lambda u: "/api/get?" in u, None),
@@ -233,6 +266,196 @@ class TestLookup(unittest.TestCase):
         self.assertEqual(got, {"plain": "hello", "synced": [(2.0, "hello")], "source": "LRCLIB"})
         none = info.Lookup(get=FakeGet([])).online_lyrics({"artist": "Low", "title": "Nothing"})
         self.assertIsNone(none)
+
+
+# -- similar artists: MusicBrainz id, ListenBrainz, merge (2026-12-07) -------------------
+
+EMBRACE_GB = "77f049ad-f469-4ad1-8283-7a2606a6722e"
+EMBRACE_US = "9d1ad8e3-8740-429a-bdc5-52f96a9c4431"
+LOW = "42faad37-8aaa-42e4-a300-5a7dae79ed24"
+
+
+def rg(title, *credits):
+    """A release group as MusicBrainz' search returns it; credits: (name, id)."""
+    return {"title": title, "score": 100, "artist-credit": [{"name": n, "artist": {"id": i, "name": n}} for n, i in credits]}
+
+
+def rgs(*groups):
+    return j({"count": len(groups), "release-groups": list(groups)})
+
+
+def artists(*pairs):
+    return j({"count": len(pairs), "artists": [{"id": i, "name": n, "score": 100} for n, i in pairs]})
+
+
+class NoWait:
+    def __init__(self):
+        self.waits, self.slept = 0, []
+
+    def wait(self):
+        self.waits += 1
+
+    def interval_wait(self, s):
+        self.slept.append(s)
+
+
+class TestMusicBrainzId(unittest.TestCase):
+    def test_album_tells_namesakes_apart(self):
+        data = rgs(rg("The Good Will Out", ("Embrace", EMBRACE_GB)), rg("Live", ("Embrace", EMBRACE_US)))
+        self.assertEqual(info.parse_mb_artist_by_album(data, "Embrace", "The Good Will Out"), EMBRACE_GB)
+
+    def test_album_named_like_the_band_is_ambiguous(self):
+        data = rgs(rg("Embrace", ("Embrace", EMBRACE_GB)), rg("Embrace", ("Embrace", EMBRACE_US)))
+        self.assertIsNone(info.parse_mb_artist_by_album(data, "Embrace", "Embrace"))
+
+    def test_no_exact_title_takes_the_only_artist_of_that_name(self):
+        data = rgs(rg("The Good Will Out (Deluxe)", ("Embrace", EMBRACE_GB)), rg("Other", ("Blank Embrace", "x" * 36)))
+        self.assertEqual(info.parse_mb_artist_by_album(data, "Embrace", "The Good Will Out"), EMBRACE_GB)
+        self.assertIsNone(info.parse_mb_artist_by_album(rgs(), "Embrace", "x"))
+
+    def test_various_artists_is_not_an_artist(self):
+        data = rgs(rg("Hits", ("Various Artists", info.VARIOUS_ARTISTS_MBID)))
+        self.assertIsNone(info.parse_mb_artist_by_album(data, "Various Artists", "Hits"))
+
+    def test_name_search_needs_exactly_one(self):
+        self.assertEqual(info.parse_mb_artist(artists(("Low", LOW), ("All Time Low", "a" * 36)), "Low"), LOW)
+        self.assertIsNone(info.parse_mb_artist(artists(("Embrace", EMBRACE_GB), ("Embrace", EMBRACE_US)), "Embrace"))
+        self.assertIsNone(info.parse_mb_artist(artists(("Blank Embrace", "b" * 36)), "Embrace"))
+
+    def test_urls(self):
+        _, params = q(info.musicbrainz_artist_by_album_url("AC/DC", "Back in Black"))
+        self.assertEqual(params["query"], 'releasegroup:"Back in Black" AND artist:"AC\\/DC"')
+        _, params = q(info.musicbrainz_artist_url('Say "Hi"'))
+        self.assertEqual(params["query"], 'artist:"Say \\"Hi\\""')
+
+    def test_tags_first_no_request(self):
+        get = FakeGet([])
+        look = info.Lookup(get=get, mb_limit=NoWait())
+        self.assertEqual(look.artist_mbid({"artist": "Low", "musicbrainz_artistid": LOW.upper()}), LOW)
+        self.assertEqual(look.artist_mbid({"albumartist": "Low", "artist": "X",
+                                           "musicbrainz_albumartistid": LOW, "musicbrainz_artistid": "c" * 36}), LOW)
+        self.assertEqual(get.urls, [])
+
+    def test_track_artist_id_not_used_for_another_album_artist(self):
+        get = FakeGet([(lambda u: "/release-group/" in u, rgs()), (lambda u: "/artist/" in u, artists())])
+        look = info.Lookup(get=get, mb_limit=NoWait())
+        self.assertIsNone(look.artist_mbid({"albumartist": "Low", "artist": "Guest", "album": "A",
+                                            "musicbrainz_artistid": "c" * 36}))
+        self.assertEqual(len(get.urls), 2)  # searched instead
+
+    def test_album_search_then_name_search(self):
+        get = FakeGet([(lambda u: "/release-group/" in u, rgs()), (lambda u: "/artist/" in u, artists(("Low", LOW)))])
+        nw = NoWait()
+        self.assertEqual(info.Lookup(get=get, mb_limit=nw).artist_mbid({"artist": "Low", "album": "Unknown Album"}), LOW)
+        self.assertEqual(nw.waits, 2)  # both requests at MusicBrainz' pace
+        get = FakeGet([(lambda u: "/release-group/" in u, rgs(rg("A", ("Low", LOW))))])
+        self.assertEqual(info.Lookup(get=get, mb_limit=NoWait()).artist_mbid({"artist": "Low", "album": "A"}), LOW)
+        self.assertEqual(len(get.urls), 1)  # found by album: no name search
+
+    def test_503_is_tried_once_more(self):
+        import email.message
+        import urllib.error
+        calls = []
+
+        def get(url):
+            calls.append(url)
+            if len(calls) == 1:
+                raise urllib.error.HTTPError(url, 503, "Service Unavailable", email.message.Message(), None)
+            return rgs(rg("A", ("Low", LOW)))
+        nw = NoWait()
+        self.assertEqual(info.Lookup(get=get, mb_limit=nw).artist_mbid({"artist": "Low", "album": "A"}), LOW)
+        self.assertEqual((len(calls), nw.slept), (2, [1.5]))
+
+    def test_failure_not_cached_not_found_cached(self):
+        import email.message
+        import urllib.error
+
+        def down(url):
+            raise urllib.error.HTTPError(url, 503, "Service Unavailable", email.message.Message(), None)
+        d = tempfile.mkdtemp()
+        try:
+            cache = info.Cache(d)
+            song = {"artist": "Low", "album": "A"}
+            with self.assertRaises(LookupError) as cm:
+                info.Lookup(get=down, cache=cache, mb_limit=NoWait()).similar_listenbrainz(song)
+            self.assertTrue(str(cm.exception).startswith("MusicBrainz: "), str(cm.exception))
+            nothing = FakeGet([(lambda u: "musicbrainz" in u, rgs())])
+            self.assertEqual(info.Lookup(get=nothing, cache=cache, mb_limit=NoWait()).similar_listenbrainz(song), [])
+            self.assertEqual(len(nothing.urls), 2)  # asked again after the failure
+            again = FakeGet([])
+            self.assertEqual(info.Lookup(get=again, cache=cache, mb_limit=NoWait()).similar_listenbrainz(song), [])
+            self.assertEqual(again.urls, [])  # "not found" is cached
+        finally:
+            shutil.rmtree(d)
+
+
+class TestListenBrainz(unittest.TestCase):
+    def test_parse(self):
+        data = j([{"artist_mbid": "x", "name": "Slowdive", "score": 9}, {"name": "Low"}, {"name": "slowdive"},
+                  {"name": "Galaxie 500"}, {"name": ""}, "junk"])
+        self.assertEqual(info.parse_listenbrainz_similar(data, "Low"), ["Slowdive", "Galaxie 500"])
+        with self.assertRaises(ValueError):
+            info.parse_listenbrainz_similar(j({"error": "Invalid algorithm"}), "Low")
+
+    def test_url(self):
+        _, params = q(info.listenbrainz_similar_url(LOW))
+        self.assertEqual((params["artist_mbids"], params["algorithm"]), (LOW, info.LISTENBRAINZ_ALGORITHM))
+
+    def test_lookup_uses_the_id(self):
+        get = FakeGet([(lambda u: "/release-group/" in u, rgs(rg("A", ("Low", LOW)))),
+                       (lambda u: "listenbrainz" in u and LOW in u, j([{"name": "Slowdive"}, {"name": "Low"}]))])
+        self.assertEqual(info.Lookup(get=get, mb_limit=NoWait()).similar_listenbrainz({"artist": "Low", "album": "A"}),
+                         ["Slowdive"])
+
+    def test_no_id_no_listenbrainz(self):
+        get = FakeGet([(lambda u: "musicbrainz" in u, rgs())])
+        self.assertEqual(info.Lookup(get=get, mb_limit=NoWait()).similar_listenbrainz({"artist": "Low", "album": "A"}), [])
+        self.assertFalse(any("listenbrainz" in u for u in get.urls))
+        self.assertEqual(info.Lookup(get=FakeGet([])).similar_listenbrainz({}), [])
+
+
+class TestMergeSimilar(unittest.TestCase):
+    def test_both_first_then_alternately(self):
+        lb = ["Radiohead", "Coldplay", "Starsailor", "Keane", "James"]
+        dz = ["James", "Travis", "Starsailor", "Shed Seven"]
+        self.assertEqual(info.merge_similar(lb, dz),
+                         ["Starsailor", "James", "Travis", "Radiohead", "Shed Seven", "Coldplay", "Keane"])
+
+    def test_one_side_and_limit(self):
+        self.assertEqual(info.merge_similar([], ["A", "B"]), ["A", "B"])
+        self.assertEqual(info.merge_similar(["A", "B"], None), ["A", "B"])
+        self.assertEqual(len(info.merge_similar([f"L{i}" for i in range(100)], [f"D{i}" for i in range(20)])), 100)
+        self.assertEqual(info.merge_similar(["The Verve"], ["Verve"]), ["The Verve"])  # same name (norm)
+
+
+class TestSimilarStatus(unittest.TestCase):
+    P = info.PENDING
+
+    def test_texts(self):
+        S = info.similar_status
+        self.assertEqual(S(self.P, self.P), ([], "Looking for similar artists…"))
+        self.assertEqual(S(self.P, ["A"]), (["A"], "From Deezer. Still asking ListenBrainz… Artists in your library are links."))
+        self.assertEqual(S(["B"], ["A"])[1], "From ListenBrainz and Deezer. Artists in your library are links.")
+        self.assertEqual(S([], ["A"])[1], "From Deezer. Artists in your library are links.")
+        self.assertEqual(S(LookupError("MusicBrainz: HTTP Error 503"), ["A"]),
+                         (["A"], "From Deezer. Artists in your library are links."))  # quiet while Deezer has names
+        self.assertEqual(S(LookupError("MusicBrainz: HTTP Error 503"), ValueError("Quota limit exceeded")),
+                         ([], "MusicBrainz: HTTP Error 503; Deezer: Quota limit exceeded"))
+        self.assertEqual(S(ValueError("bad"), [])[1], "ListenBrainz: bad")
+        self.assertEqual(S([], []), ([], "Neither ListenBrainz nor Deezer knows similar artists."))
+        self.assertEqual(S(ValueError("x"), self.P), ([], "Looking for similar artists…"))
+
+    def test_sorted_a_to_z_after_picking_the_best(self):
+        lb = ["Coldplay", "the Verve", "Athlete"] + [f"Band {i:03}" for i in range(200)]
+        dz = ["Starsailor", "Élan", "athlete", "The Charlatans"]
+        names, _ = info.similar_status(lb, dz, ["The"])
+        self.assertEqual(len(names), 100)
+        self.assertIn("Band 093", names)
+        self.assertNotIn("Band 094", names)  # cut by similarity first (1 on both + 3 Deezer + 96 ListenBrainz), then sorted
+        self.assertEqual([n for n in names if not n.startswith("Band")],
+                         ["Athlete", "The Charlatans", "Coldplay", "Élan", "Starsailor", "the Verve"])
+        self.assertEqual(names, sorted(names, key=lambda n: info.library.name_sort_key(n, ["The"])))
+        self.assertEqual(info.similar_status(["The Verve", "Blur"], [], [])[0], ["Blur", "The Verve"])
 
 
 if __name__ == "__main__":

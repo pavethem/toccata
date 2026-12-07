@@ -8,7 +8,7 @@ os.environ["XDG_CONFIG_HOME"] = os.path.join(_TMP, "cfg")
 os.environ["XDG_CACHE_HOME"] = os.path.join(_TMP, "cache")
 os.makedirs(os.path.join(_TMP, "cfg", "toccata"))
 with open(os.path.join(_TMP, "cfg", "toccata", "settings.json"), "w") as f:
-    json.dump({"lastfm_api_key": "TESTKEY", "tray_icon": False}, f)
+    json.dump({"tray_icon": False}, f)
 os.chmod(os.path.join(_TMP, "cfg", "toccata", "settings.json"), 0o600)
 sys.path.insert(0, PROJECT)
 from tests import lazy_mock, search_mock
@@ -50,7 +50,7 @@ def j(obj):
 
 PAGE = "prop=extracts%7Cpageprops&ppprop=disambiguation&exintro=1&explaintext=1&redirects=1&format=json&formatversion=2&titles="
 ANSWERS = [
-    # Wikipedia search, then the pages (no MusicBrainz since 2026-11-30)
+    # Wikipedia search, then the pages (no MusicBrainz for Wikipedia since 2026-11-30)
     ("list=search&srsearch=Mass&", j({"query": {"search": [{"title": "Mass"}, {"title": "Mass (band)"}]}})),
     (PAGE + "Mass+%28band%29", j({"query": {"pages": [{"title": "Mass (band)", "extract": "Mass is a test rock band.\n== History ==\nx"}]}})),
     ("list=search&srsearch=Rocker&", j({"query": {"search": [{"title": "Rocker"}, {"title": "Rocker (band)"}]}})),
@@ -58,7 +58,18 @@ ANSWERS = [
         "Rocker is a test band.\nFrom Testville.\n== History ==\nFounded 2000."}]}})),
     ("list=search&srsearch=Rocker+First&", j({"query": {"search": [{"title": "First (album)"}]}})),
     (PAGE + "First+%28album%29", j({"query": {"pages": [{"title": "First (album)", "extract": "First is the first album by Rocker."}]}})),
-    ("audioscrobbler.com", j({"similarartists": {"artist": [{"name": "Jazzer"}, {"name": "Nobody Here"}]}})),
+    # Deezer: the artist by exact name, then its related artists (it may list the artist itself)
+    ("api.deezer.com/search/artist?", j({"data": [{"id": 76, "name": "Rocker Band"}, {"id": 77, "name": "Rocker"},
+                                                  {"id": 79, "name": "Jazzer"}, {"id": 80, "name": "Chef"}]})),
+    ("api.deezer.com/artist/77/related", j({"data": [{"name": "Jazzer"}, {"name": "Rocker"}, {"name": "Nobody Here"}]})),
+    ("api.deezer.com/artist/79/related", j({"data": [{"name": "Rocker"}, {"name": "Jazzer"}]})),
+    ("api.deezer.com/artist/80/related", j({"data": [{"name": "Jazzer"}, {"name": "Nobody Here"}]})),
+    # MusicBrainz (only for similar artists: the artist id for ListenBrainz): Rocker by its album,
+    # everyone else unknown (no answer = not found: Deezer only)
+    ("musicbrainz.org/ws/2/release-group/?query=releasegroup%3A%22First%22+AND+artist%3A%22Rocker%22",
+     j({"release-groups": [{"title": "First", "artist-credit": [{"name": "Rocker", "artist": {"id": "11111111-2222-3333-4444-555555555555", "name": "Rocker"}}]}]})),
+    ("labs.api.listenbrainz.org/similar-artists/json?artist_mbids=11111111-2222-3333-4444-555555555555",
+     j([{"name": "Jazzer"}, {"name": "Rocker"}, {"name": "Far Away"}])),
     ("lrclib.net/api/get", j({"plainLyrics": "eins\nzwei\ndrei", "syncedLyrics": "[00:01.00]eins\n[00:02.50]zwei\n[00:05.00]drei"})),
 ]
 
@@ -80,7 +91,7 @@ def main():
 
     def fake_get(url):
         asked.append(url)
-        if wiki_down[0] and "wikipedia.org" in url:
+        if wiki_down[0] and ("wikipedia.org" in url or "musicbrainz.org" in url):
             import email.message
             import urllib.error
             raise urllib.error.HTTPError(url, 503, "Service Unavailable", email.message.Message(), None)
@@ -148,7 +159,9 @@ def main():
         sim = iv.similar_box
         check("similar artists: one line of text, no buttons",
               (sim.get_text(), [w for w in _walk(iv.artist_col.box) if isinstance(w, Gtk.Button)
-                                and w.get_label() in ("Jazzer", "Nobody Here")]), ("Jazzer, Nobody Here", []))
+                                and w.get_label() in ("Jazzer", "Nobody Here")]), ("Far Away, Jazzer, Nobody Here", []))
+        check("similar artists: from both, sorted A-Z; the note names both",
+              iv.similar_note.get_text(), "From ListenBrainz and Deezer. Artists in your library are links.")
         check("similar artists: in the library a link, else plain",
               ('href="toccata-artist:Jazzer"' in sim.get_label(), "Nobody Here</a>" in sim.get_label()), (True, False))
         check("albums in the library", "[First]" in left or "First" in left, True)
@@ -200,7 +213,9 @@ def main():
         rows["Alpha"].emit("clicked")
         yield 300
         check("click on a track in the queue: just played", PLAYER_LOG, [("playid", "1")])
-        check("Last.fm asked with the key", any("audioscrobbler" in u and "TESTKEY" in u for u in asked), True)
+        check("similar artists from Deezer and ListenBrainz (by the MusicBrainz id), Last.fm never asked",
+              (any("api.deezer.com/artist/77/related" in u for u in asked), any("11111111-2222-3333-4444-555555555555" in u for u in asked),
+               any("audioscrobbler" in u for u in asked)), (True, True, False))
         n = len(asked)
         win.refresh_status()  # same song again: nothing new is fetched
         yield 500
@@ -215,6 +230,11 @@ def main():
                 break
         check("song change: the artist follows", iv.artist_title.get_text(), "Jazzer")
         check("song change: the album follows", iv.album_title.get_text(), "Night")
+        check("similar artists: Deezer's own entry for the artist is left out; MusicBrainz knows no id: Deezer only",
+              (iv.similar_box.get_text(), iv.similar_note.get_text(),
+               [u.split("?")[0] for u in asked if "musicbrainz" in u and "Jazzer" in u]),
+              ("Rocker", "From Deezer. Artists in your library are links.",
+               ["https://musicbrainz.org/ws/2/release-group/", "https://musicbrainz.org/ws/2/artist/"]))
 
         # a similar artist that is in the library opens it in the Artists view
         PLAYING["file"] = "rock/a1.flac"
@@ -242,9 +262,9 @@ def main():
                 break
         check("Wikipedia down: says so, with a Retry button",
               texts(iv.artist_wiki), ["Could not reach Wikipedia: HTTP Error 503: Service Unavailable", "[Retry]"])
-        check("Wikipedia down: similar artists from Last.fm are shown anyway",
+        check("Wikipedia and MusicBrainz down: similar artists from Deezer are shown anyway, no MusicBrainz error",
               ("Jazzer" in iv.similar_box.get_text(), iv.similar_note.get_text()),
-              (True, "From Last.fm. Artists in your library are links."))
+              (True, "From Deezer. Artists in your library are links."))
         wiki_down[0] = False
         retry = next(b for b in _walk(iv.artist_wiki) if isinstance(b, Gtk.Button) and b.get_label() == "Retry")
         n = len(asked)
@@ -267,7 +287,8 @@ def main():
         check("the article found by the Wikipedia search",
               texts(iv.artist_wiki), ["Mass is a test rock band.", "<https://en.wikipedia.org/wiki/Mass_(band)>"])
         check("the album, not found: says so", texts(iv.album_wiki), ["No Wikipedia article found for this album."])
-        check("MusicBrainz never asked (user 2026-11-30)", [u for u in asked if "musicbrainz" in u], [])
+        check("MusicBrainz only asked for artist ids (similar artists), never for Wikipedia (user 2026-11-30)",
+              [u for u in asked if "musicbrainz" in u and "artist%3A" not in u], [])
         win.activate_action("win.info", None)
         yield 300
         check("and Ctrl+I hides it", win.main_stack.get_visible_child_name(), "main")

@@ -52,11 +52,17 @@ class TestPersistence(unittest.TestCase):
         self.assertEqual(st.load(self.path).genre, "Acid Jazz")
         self.assertEqual(st._clean({"genre": ["x"]}).genre, "")
 
-    def test_lastfm_key(self):
-        self.assertEqual(st.Settings().lastfm_api_key, "")
-        st.save(st.Settings(lastfm_api_key="0123abcd"), self.path)
-        self.assertEqual(st.load(self.path).lastfm_api_key, "0123abcd")
-        self.assertEqual(st._clean({"lastfm_api_key": "a b; rm"}).lastfm_api_key, "")
+    def test_old_lastfm_key_is_dropped(self):
+        # Last.fm is gone (2026-12-07): a key in an old settings file is not kept
+        self.assertFalse(hasattr(st.Settings(), "lastfm_api_key"))
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        with open(self.path, "w") as f:
+            f.write('{"lastfm_api_key": "0123abcd", "genre": "Jazz"}')
+        s = st.load(self.path)
+        self.assertEqual(s.genre, "Jazz")
+        st.save(s, self.path)
+        with open(self.path) as f:
+            self.assertNotIn("lastfm", f.read())
 
     def test_composer_genres_default_off_and_round_trip(self):
         self.assertEqual(st.Settings().composer_genres, [])

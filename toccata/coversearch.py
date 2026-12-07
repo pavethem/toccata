@@ -7,13 +7,12 @@ project's URL), nothing about the user. MusicBrainz asks for at most one request
 No GTK. `get(url) -> bytes` is injected (urllib in the app, canned data in tests).
 """
 import json
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
-
-from . import lastfm
 
 from . import __version__
 
@@ -87,45 +86,18 @@ def parse_deezer(data):
     return out
 
 
-# -- Last.fm (Toccata's key or the user's own; requests go through lastfm.fetch) ------------
-
-LASTFM_PLACEHOLDER = "2a96cbd8b46e442fc41c2b86b821562f"  # Last.fm's grey-star "no image"
-
-
-def lastfm_url(query, api_key):
-    return "https://ws.audioscrobbler.com/2.0/?" + urllib.parse.urlencode(
-        {"method": "album.search", "album": query, "api_key": api_key, "format": "json", "limit": LIMIT})
-
-
-def parse_lastfm(data):
-    doc = json.loads(data)
-    if "error" in doc:  # e.g. {"error": 10, "message": "Invalid API key ..."}
-        raise ValueError(doc.get("message") or f"error {doc['error']}")
-    albums = ((doc.get("results") or {}).get("albummatches") or {}).get("album") or []
-    if isinstance(albums, dict):  # a single match comes as an object
-        albums = [albums]
-    out = []
-    for a in albums:
-        images = {i.get("size"): i.get("#text") for i in a.get("image", []) if isinstance(i, dict)}
-        full = images.get("extralarge") or images.get("large")
-        thumb = images.get("large") or images.get("medium") or full
-        if not full or LASTFM_PLACEHOLDER in full:
-            continue
-        out.append(Candidate("Last.fm", a.get("artist", ""), a.get("name", ""), thumb, full, "300 px"))
-    return out
-
-
 # -- MusicBrainz + Cover Art Archive ------------------------------------------------------------
 
-def _lucene(text):
+def lucene(text):
+    """Escapes Lucene's special characters (MusicBrainz search)."""
     return "".join("\\" + ch if ch in '+-&|!(){}[]^"~*?:\\/' else ch for ch in text)
 
 
 def musicbrainz_url(query, artist="", album=""):
     if artist and album:
-        q = f'releasegroup:"{_lucene(album)}" AND artist:"{_lucene(artist)}"'
+        q = f'releasegroup:"{lucene(album)}" AND artist:"{lucene(artist)}"'
     else:
-        q = _lucene(query)
+        q = lucene(query)
     return "https://musicbrainz.org/ws/2/release-group/?" + urllib.parse.urlencode(
         {"query": q, "fmt": "json", "limit": LIMIT})
 
@@ -151,47 +123,45 @@ PROVIDERS = (
 
 
 class RateLimit:
-    """At most one call per `interval` seconds (MusicBrainz' rule)."""
+    """At most one call per `interval` seconds (MusicBrainz' rule). Thread-safe: the
+    cover search and the Info view share one (MB_LIMIT); each caller reserves its
+    slot under the lock and sleeps outside it."""
 
     def __init__(self, interval=1.0, clock=time.monotonic, sleep=time.sleep):
         self.interval, self.clock, self.sleep = interval, clock, sleep
         self.last = None
+        self._lock = threading.Lock()
 
     def interval_wait(self, seconds):
         self.sleep(seconds)
-        self.last = self.clock()
+        with self._lock:
+            self.last = max(self.last or 0, self.clock())
 
     def wait(self):
-        if self.last is not None:
-            delay = self.interval - (self.clock() - self.last)
-            if delay > 0:
-                self.sleep(delay)
-        self.last = self.clock()
+        with self._lock:
+            now = self.clock()
+            start = now if self.last is None else max(now, self.last + self.interval)
+            self.last = start
+        if start > now:
+            self.sleep(start - now)
 
 
-_MB_LIMIT = RateLimit()
+MB_LIMIT = RateLimit()
+_MB_LIMIT = MB_LIMIT
 
 
-def search(query, artist="", album="", get=http_get, providers=PROVIDERS, mb_limit=_MB_LIMIT, lastfm_key="",
-           lastfm_guard=None):
+def search(query, artist="", album="", get=http_get, providers=PROVIDERS, mb_limit=_MB_LIMIT):
     """Candidates from every provider, provider by provider; a provider that fails
-    (offline, changed API, bad key) is skipped. Last.fm only with a key
-    (lastfm.effective_key: the user's own or Toccata's).
-    Returns (candidates, errors)."""
+    (offline, changed API) is skipped. Returns (candidates, errors)."""
     query = (query or "").strip()
     if not query:
         return [], []
-    key = (lastfm_key or "").strip()
-    if key:
-        providers = tuple(providers) + (("Last.fm", lambda q, a, b: lastfm_url(q, key), parse_lastfm),)
     found, errors = [], []
     seen = set()
     for name, make_url, parse in providers:
         try:
             url = make_url(query, artist, album)
-            if name == "Last.fm":
-                data = lastfm.fetch(get, url, key, lastfm_guard or lastfm.GUARD)  # spaced out; paused after a rate-limit answer
-            elif name == "Cover Art Archive":
+            if name == "Cover Art Archive":
                 mb_limit.wait()
                 try:
                     data = get(url)
@@ -203,9 +173,6 @@ def search(query, artist="", album="", get=http_get, providers=PROVIDERS, mb_lim
             else:
                 data = get(url)
             items = parse(data)
-        except lastfm.Limited as e:  # names Last.fm itself, and when it is asked again
-            errors.append(str(e))
-            continue
         except Exception as e:  # network, HTTP or JSON trouble: the others still count
             errors.append(f"{name}: {e}")
             continue

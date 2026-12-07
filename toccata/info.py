@@ -1,5 +1,5 @@
 """Information about the playing song (the "Info" view, like Cantata's context view):
-Wikipedia text on the album artist and the album, similar artists (Last.fm), lyrics.
+Wikipedia text on the album artist and the album, similar artists (ListenBrainz and Deezer), lyrics.
 
 No GTK. Network access goes through an injected `get(url) -> bytes` (urllib in the
 app, canned answers in tests), on a worker thread.
@@ -26,7 +26,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 
-from . import lastfm
+from . import coversearch, library
 from .coversearch import http_get
 
 TEXT_MAX = 2 * 1024 * 1024
@@ -231,22 +231,177 @@ def plausible(paragraphs, kind, artist):
     return bool(name) and f" {name} " in lead and bool(_RELEASE_WORDS.search(lead))
 
 
-# -- Last.fm (similar artists) ----------------------------------------------------------
+# -- similar artists: Deezer and ListenBrainz (no key) --------------------------------
+# Last.fm wanted Pro for every key from 2025-12-01, so it was dropped (DECISIONS).
+# Deezer: find the artist by name (exact name only, compared with norm: a namesake's
+# list would be wrong), then its related artists (at most 20).
+# ListenBrainz: up to 100, by listening sessions; needs the MusicBrainz artist id: from
+# the tags, else one MusicBrainz search by artist + album (namesakes are told apart by
+# their albums), else by name if exactly one artist has it. Ambiguous: none (2026-12-07).
+# Both lists are merged (merge_similar): names on both first, then alternately; that
+# order picks the 100 shown, which are then sorted A-Z like the artist list (user).
 
-def lastfm_similar_url(artist, api_key, limit=100):
-    # 100: Last.fm's default, what Cantata gets (it sends no limit; 20 was too few, user 2026-11-11)
-    return "https://ws.audioscrobbler.com/2.0/?" + urllib.parse.urlencode(
-        {"method": "artist.getsimilar", "artist": artist, "api_key": api_key, "format": "json",
-         "limit": limit, "autocorrect": 1})
+def deezer_artist_url(artist):
+    return "https://api.deezer.com/search/artist?" + urllib.parse.urlencode({"q": artist, "limit": 10})
 
 
-def parse_lastfm_similar(data):
-    """Names of similar artists, most similar first. ValueError when Last.fm
-    answers with an error (e.g. a bad key)."""
+def deezer_related_url(artist_id):
+    return f"https://api.deezer.com/artist/{int(artist_id)}/related?limit=100"
+
+
+def _deezer_doc(data):
+    """The decoded answer; ValueError when Deezer answers with an error
+    ({"error": {"type": ..., "message": ..., "code": 4}}, e.g. its quota)."""
     doc = json.loads(data)
+    if not isinstance(doc, dict):
+        raise ValueError("unexpected answer")
     if "error" in doc:
-        raise ValueError(doc.get("message") or f"Last.fm error {doc['error']}")
-    return [a.get("name", "") for a in (doc.get("similarartists") or {}).get("artist") or [] if a.get("name")]
+        e = doc["error"] if isinstance(doc["error"], dict) else {}
+        raise ValueError(e.get("message") or f"error {e.get('code', doc['error'])}")
+    return doc
+
+
+def parse_deezer_artist(data, artist):
+    """The Deezer id of the first result named exactly `artist` (norm), else None."""
+    want = norm(artist)
+    for r in _deezer_doc(data).get("data") or []:
+        if isinstance(r, dict) and r.get("id") and norm(r.get("name", "")) == want:
+            return r["id"]
+    return None
+
+
+def parse_deezer_related(data, artist):
+    """Names of the related artists, in Deezer's order, without `artist` itself
+    (Deezer lists it at times) and without repeats."""
+    own, seen, out = norm(artist), set(), []
+    for r in _deezer_doc(data).get("data") or []:
+        name = r.get("name", "") if isinstance(r, dict) else ""
+        n = norm(name)
+        if name and n != own and n not in seen:
+            seen.add(n)
+            out.append(name)
+    return out
+
+
+VARIOUS_ARTISTS_MBID = "89ad4ac3-39f7-470e-963a-56509c546377"  # MusicBrainz' "Various Artists"
+LISTENBRAINZ_ALGORITHM = "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
+SIMILAR_MAX = 100
+
+
+def musicbrainz_artist_by_album_url(artist, album):
+    q = f'releasegroup:"{coversearch.lucene(album)}" AND artist:"{coversearch.lucene(artist)}"'
+    return "https://musicbrainz.org/ws/2/release-group/?" + urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 10})
+
+
+def musicbrainz_artist_url(artist):
+    q = f'artist:"{coversearch.lucene(artist)}"'
+    return "https://musicbrainz.org/ws/2/artist/?" + urllib.parse.urlencode({"query": q, "fmt": "json", "limit": 10})
+
+
+def _valid_mbid(mbid):
+    mbid = (mbid or "").lower()
+    return mbid if _MBID.fullmatch(mbid) and mbid != VARIOUS_ARTISTS_MBID else ""
+
+
+def _only(ids):
+    """The one id in `ids`, else None (none found, or namesakes: ambiguous)."""
+    ids = {i for i in ids if i}
+    return ids.pop() if len(ids) == 1 else None
+
+
+def parse_mb_artist_by_album(data, artist, album):
+    """The artist id from a release-group search: artists named `artist` (norm) credited
+    on the results; those on a release group titled `album` win over the others.
+    None when there is no such artist or several (namesakes)."""
+    want, title = norm(artist), norm(album)
+    exact, other = set(), set()
+    for g in json.loads(data).get("release-groups") or []:
+        for c in g.get("artist-credit") or []:
+            a = c.get("artist") if isinstance(c, dict) else None
+            if not isinstance(a, dict):
+                continue
+            if want in (norm(c.get("name", "")), norm(a.get("name", ""))):
+                (exact if norm(g.get("title", "")) == title else other).add(_valid_mbid(a.get("id")))
+    return _only(exact) if exact - {""} else _only(other)
+
+
+def parse_mb_artist(data, artist):
+    """The artist id from an artist search when exactly one artist has this name."""
+    want = norm(artist)
+    return _only(_valid_mbid(a.get("id")) for a in json.loads(data).get("artists") or []
+                 if isinstance(a, dict) and norm(a.get("name", "")) == want)
+
+
+def listenbrainz_similar_url(mbid):
+    return "https://labs.api.listenbrainz.org/similar-artists/json?" + urllib.parse.urlencode(
+        {"artist_mbids": mbid, "algorithm": LISTENBRAINZ_ALGORITHM})
+
+
+def parse_listenbrainz_similar(data, artist):
+    """Names, most similar first, without the artist itself and repeats. ValueError
+    for an error answer (a dict, e.g. {"error": ...}, instead of the list)."""
+    doc = json.loads(data)
+    if not isinstance(doc, list):
+        raise ValueError((doc.get("error") if isinstance(doc, dict) else None) or "unexpected answer")
+    own, seen, out = norm(artist), set(), []
+    for r in doc:
+        name = r.get("name", "") if isinstance(r, dict) else ""
+        n = norm(name)
+        if name and n != own and n not in seen:
+            seen.add(n)
+            out.append(name)
+    return out
+
+
+def merge_similar(listenbrainz, deezer, limit=SIMILAR_MAX):
+    """One list: names on both lists first (ListenBrainz' order: both services agree,
+    the strongest matches), then the rest of both alternately, Deezer first (its
+    short list is the more specific one; ListenBrainz' favours famous bands)."""
+    lb, dz = list(listenbrainz or []), list(deezer or [])
+    in_dz = {norm(n) for n in dz}
+    out, seen = [], set()
+
+    def take(name):
+        n = norm(name)
+        if n not in seen:
+            seen.add(n)
+            out.append(name)
+    for name in lb:
+        if norm(name) in in_dz:
+            take(name)
+    rest_lb = [n for n in lb if norm(n) not in seen]
+    rest_dz = [n for n in dz if norm(n) not in seen]
+    for i in range(max(len(rest_lb), len(rest_dz))):
+        for part in (rest_dz, rest_lb):
+            if i < len(part):
+                take(part[i])
+    return out[:limit]
+
+
+PENDING = object()  # a similar-artists source that has not answered yet
+
+
+def similar_status(listenbrainz, deezer, prefixes=()):
+    """(names, note) for the Info view from the two sources' states: PENDING, a list of
+    names, or the exception it failed with. The names are the merged list's best,
+    sorted A-Z as the artist list is (`prefixes`: "The" ignored; user 2026-12-07, as
+    Cantata). A failing source is not mentioned while the other has names; errors are
+    shown only when nothing came."""
+    states = (("ListenBrainz", listenbrainz), ("Deezer", deezer))
+    names = library.sort_names(merge_similar(*(v if isinstance(v, list) else [] for _, v in states)), prefixes)
+    pending = [src for src, v in states if v is PENDING]
+    if names:
+        used = " and ".join(src for src, v in states if isinstance(v, list) and v)
+        more = f" Still asking {pending[0]}…" if pending else ""
+        return names, f"From {used}.{more} Artists in your library are links."
+    if pending:
+        return [], "Looking for similar artists…"
+    # (a MusicBrainz failure on ListenBrainz' way says so itself: "MusicBrainz: ...")
+    errors = [str(v) if str(v).startswith("MusicBrainz:") else f"{src}: {v}"
+              for src, v in states if isinstance(v, Exception)]
+    if errors:
+        return [], "; ".join(errors)
+    return [], "Neither ListenBrainz nor Deezer knows similar artists."
 
 
 SIMILAR_LINK = "toccata-artist:"
@@ -374,11 +529,11 @@ def lyrics_result(text, source):
 class Lookup:
     """One lookup context: get(), the cache."""
 
-    def __init__(self, get=get_text, cache=None, langs=("en",), lastfm_key="", lastfm_guard=None):
+    def __init__(self, get=get_text, cache=None, langs=("en",), mb_limit=None):
         # langs: Wikipedia languages to try; English only (the interface is English, user 2026-11-11)
         self.get, self.cache = get, cache
-        self.langs, self.lastfm_key = list(langs), lastfm_key
-        self.lastfm_guard = lastfm_guard or lastfm.GUARD
+        self.langs = list(langs)
+        self.mb_limit = mb_limit or coversearch.MB_LIMIT  # one request per second, shared with the cover search
 
     def _cached(self, key, compute, ttl):
         if self.cache is not None:
@@ -462,12 +617,64 @@ class Lookup:
                             ttl=30 * 86400)
 
     def similar(self, artist):
-        if not self.lastfm_key:
-            return None  # no key: nothing to ask
-        key = ("similar", 2, norm(artist))  # 2: lists cached with the old limit of 20 are not reused
-        url = lastfm_similar_url(artist, self.lastfm_key)
-        # lastfm.fetch: spaced out, and lastfm.Limited (not cached) while Last.fm is paused
-        return self._cached(key, lambda: parse_lastfm_similar(lastfm.fetch(self.get, url, self.lastfm_key, self.lastfm_guard) or b"{}"),
+        """Similar artists from Deezer, most similar first; [] when Deezer does not
+        know the artist (cached too). Errors are raised, not cached."""
+        key = ("similar", 3, norm(artist))  # 3: Deezer's lists (older entries came from elsewhere)
+
+        def compute():
+            artist_id = parse_deezer_artist(self.get(deezer_artist_url(artist)) or b"{}", artist)
+            if artist_id is None:
+                return []
+            return parse_deezer_related(self.get(deezer_related_url(artist_id)) or b"{}", artist)
+        return self._cached(key, compute, ttl=14 * 86400)
+
+    def _musicbrainz(self, url):
+        """A MusicBrainz request at its pace; one more try after a 503 (it is
+        overloaded at times). None for 404."""
+        self.mb_limit.wait()
+        try:
+            return self.get(url)
+        except urllib.error.HTTPError as e:
+            if e.code != 503:
+                raise
+            self.mb_limit.interval_wait(1.5)
+            return self.get(url)
+
+    def artist_mbid(self, song):
+        """The MusicBrainz id of the song's (album) artist, or None: from the tags,
+        else searched (by album, then by name; cached, also "not found")."""
+        artist = song_artist(song)
+        if not artist:
+            return None
+        tagged = _valid_mbid(first_tag(song, "musicbrainz_albumartistid"))
+        if not tagged and (not song.get("albumartist") or norm(song.get("albumartist")) == norm(song.get("artist", ""))):
+            tagged = _valid_mbid(first_tag(song, "musicbrainz_artistid"))  # the track artist's: only if it is the same artist
+        if tagged:
+            return tagged
+        album = song.get("album", "")
+        key = ("artist-mbid", 1, norm(artist), norm(album))
+
+        def compute():
+            if album:
+                found = parse_mb_artist_by_album(self._musicbrainz(musicbrainz_artist_by_album_url(artist, album)) or b"{}",
+                                                 artist, album)
+                if found:
+                    return found
+            return parse_mb_artist(self._musicbrainz(musicbrainz_artist_url(artist)) or b"{}", artist)
+        return self._cached(key, compute, ttl=90 * 86400)
+
+    def similar_listenbrainz(self, song):
+        """ListenBrainz' similar artists (most similar first), [] when the artist's
+        MusicBrainz id is not known. Errors (MusicBrainz 503, ...) are raised."""
+        try:
+            mbid = self.artist_mbid(song)
+        except Exception as e:  # says which service failed (shown when Deezer has nothing either)
+            raise LookupError(f"MusicBrainz: {e}") from e
+        if not mbid:
+            return []
+        artist = song_artist(song)
+        return self._cached(("similar-lb", 1, mbid, norm(artist)),
+                            lambda: parse_listenbrainz_similar(self.get(listenbrainz_similar_url(mbid)) or b"[]", artist),
                             ttl=14 * 86400)
 
     def online_lyrics(self, song):

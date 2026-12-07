@@ -36,7 +36,6 @@ from . import albums as albumslib  # noqa: E402
 from .typeahead import Matcher, TypeAhead  # noqa: E402
 from . import selection  # noqa: E402
 from . import coversearch  # noqa: E402
-from . import lastfm  # noqa: E402
 from . import mpris as mprislib  # noqa: E402
 from .tray import Tray  # noqa: E402
 from .mpd_client import (REPLAY_GAIN_MODES, CommandError, MPDClient, MPDError,  # noqa: E402
@@ -968,21 +967,8 @@ class SettingsDialog(Adw.PreferencesDialog):
                                            "composer instead of the album artist, e.g. Classical, Opera")
         ui.add(self.composer_row)
 
-        # -- covers
-        covers = Adw.PreferencesGroup(
-            title="Cover Search",
-            description="\u201cSet Cover\u201d searches Cover Art Archive, Deezer, iTunes and Last.fm. "
-                        "Only the search text is sent. Last.fm uses Toccata\u2019s built-in API key, which "
-                        "all users share; if it hits Last.fm\u2019s rate limit you can use your own free key "
-                        "instead (<a href=\"https://www.last.fm/api/account/create\">create one at last.fm</a>).")
-        self.lastfm_row = Adw.PasswordEntryRow(title="Own Last.fm API key (optional)")
-        self.lastfm_row.set_text(s.lastfm_api_key)
-        self.lastfm_row.set_tooltip_text("Empty: Toccata\u2019s built-in key. Also used for "
-                                         "\u201cSimilar artists\u201d in the Info view")
-        covers.add(self.lastfm_row)
-
         page = Adw.PreferencesPage()
-        for group in (conn, lib, play, ui, covers):
+        for group in (conn, lib, play, ui):
             page.add(group)
         self.add(page)
         self.connect("closed", self._on_closed)
@@ -1045,8 +1031,7 @@ class SettingsDialog(Adw.PreferencesDialog):
                       tray_icon=self.tray_row.get_active(),
                       close_to_tray=self.close_tray_row.get_active(),
                       ignore_prefixes=list(parse_prefixes(self.prefixes_row.get_text())),
-                      composer_genres=list(parse_genres(self.composer_row.get_text())),
-                      lastfm_api_key=lastfm.valid_key(self.lastfm_row.get_text()))
+                      composer_genres=list(parse_genres(self.composer_row.get_text())))
         if self._rg_changed_by_user():
             mode = REPLAY_GAIN_MODES[self.rg_row.get_selected()]
             new.replaygain = mode
@@ -1871,8 +1856,8 @@ def _ask_name(parent, heading, body, initial, action_label, on_name, problem=Non
 
 
 class CoverSearchDialog(Adw.Window):
-    """"Set Cover...": results from Cover Art Archive, Deezer, iTunes (and Last.fm with a
-    key; coversearch.py) as a grid; the chosen one is downloaded and saved into the
+    """"Set Cover...": results from Cover Art Archive, Deezer and iTunes
+    (coversearch.py) as a grid; the chosen one is downloaded and saved into the
     album folder. "Choose File..." uses an image file instead.
     A modal window, not an Adw.Dialog, so the user can resize it (user request
     2026-11-17); its size is kept in the settings."""
@@ -1908,10 +1893,7 @@ class CoverSearchDialog(Adw.Window):
         self.note = Gtk.Label(wrap=True, xalign=0, margin_start=12, margin_end=12)
         self.note.add_css_class("dim-label")
         self.note.add_css_class("caption")
-        self.lastfm_key = lastfm.effective_key(getattr(getattr(window, "settings", None), "lastfm_api_key", ""))
-        sources = "Cover Art Archive (MusicBrainz), Deezer, iTunes" + (" and Last.fm" if self.lastfm_key else "")
-        self.note.set_text(f"Searches {sources}. Only the text above is sent."
-                           + ("" if self.lastfm_key else " (Last.fm: add your API key in Preferences.)"))
+        self.note.set_text("Searches Cover Art Archive (MusicBrainz), Deezer and iTunes. Only the text above is sent.")
 
         self.flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.SINGLE, homogeneous=True,
                                 max_children_per_line=6, min_children_per_line=2, valign=Gtk.Align.START,
@@ -1979,9 +1961,8 @@ class CoverSearchDialog(Adw.Window):
         self.spinner.start()
         artist = self.artist if query == coversearch.default_query(self.artist, self.album) else ""
         album = self.album if artist else ""
-        key = self.lastfm_key
         self._pool.submit(lambda: self._later(self._results, gen,
-                                              *coversearch.search(query, artist, album, lastfm_key=key)))
+                                              *coversearch.search(query, artist, album)))
 
     def _results(self, gen, found, errors):
         if gen != self._gen:
