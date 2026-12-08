@@ -63,8 +63,10 @@ def main():
         yield 2000
         inp = Input()
 
-        def at(widget):
-            ok, p = widget.compute_point(win, Graphene.Point().init(widget.get_width() / 2, widget.get_height() / 2))
+        def at(widget, dx=None, dy=None):
+            x = widget.get_width() / 2 if dx is None else dx
+            y = widget.get_height() / 2 if dy is None else dy
+            ok, p = widget.compute_point(win, Graphene.Point().init(x, y))
             k = win.get_surface().get_scale()
             return p.x * k, p.y * k
 
@@ -86,8 +88,9 @@ def main():
                     c = c.get_prev_sibling()
             return None
 
-        def click(name, key=None):
-            pos = at(label_of(name))
+        def click(name, key=None, dx=None, dy=None):
+            # an offset is from the row's corner (the row, not the label: the old label had margins)
+            pos = at(label_of(name).get_parent() if (dx, dy) != (None, None) else label_of(name), dx, dy)
             import time
 
             def go():
@@ -203,6 +206,34 @@ def main():
         yield from click("Hornist")
         check("plain click on the other chosen one: only it", (selected(), win._chosen_artists),
               ("Hornist", []))
+
+        # Ctrl+click on the row's edge, outside the text (user report 2026-12-08: "sometimes
+        # holding ctrl does not register"; the label's margins and the row's padding had no handler)
+        yield from click("Band", KEY_LEFTCTRL, dy=2)
+        check("Ctrl+click on the row's top edge", (selected(), win._chosen_artists), ("Hornist", ["Hornist", "Band"]))
+        yield from click("Band", KEY_LEFTCTRL, dx=3)
+        check("Ctrl+click on the row's left edge", (selected(), win._chosen_artists), ("Hornist", []))
+        band = label_of("Band")
+        yield from click("Band", KEY_LEFTCTRL, dy=band.get_parent().get_height() - 2)
+        check("Ctrl+click on the row's bottom edge", (selected(), win._chosen_artists), ("Hornist", ["Hornist", "Band"]))
+        yield from click("Band")
+        check("(setup) only Band", (selected(), win._chosen_artists), ("Band", []))
+        yield from click("Hornist", KEY_LEFTCTRL)
+        yield from click("Hornist", dy=2)
+        check("plain click on a chosen one's row edge: only it", (selected(), win._chosen_artists), ("Hornist", []))
+
+        # right-click on the row's edge opens the artist's menu
+        def right_click(name, dx=None, dy=None):
+            pos = at(label_of(name).get_parent(), dx, dy)
+            yield from run(lambda: (inp.move(*pos), inp.button(True, 273), inp.button(False, 273)))
+        for where, dx, dy in (("above", None, 2), ("left of", 3, None)):
+            n_menus = len(entries)
+            yield from right_click("Band", dx, dy)
+            check(f"right-click on the row {where} the text opens the menu", len(entries), n_menus + 1)
+        label = label_of("Band")
+        ok, b = label.compute_bounds(label.get_parent())  # with padding (get_width() is without)
+        check("the label covers its whole row", (b.get_x(), b.get_y(), b.get_width(), b.get_height()),
+              (0, 0, label.get_parent().get_width(), label.get_parent().get_height()))
 
         # a database reload keeps them; the artist filter drops the hidden one
         yield from click("Band", KEY_LEFTCTRL)

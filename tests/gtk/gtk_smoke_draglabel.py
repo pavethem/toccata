@@ -89,8 +89,10 @@ def main():
         yield 1500
         inp = Input()
 
-        def at(widget):
-            ok, p = widget.compute_point(win, Graphene.Point().init(widget.get_width() / 2, widget.get_height() / 2))
+        def at(widget, dx=None, dy=None):
+            x = widget.get_width() / 2 if dx is None else dx
+            y = widget.get_height() / 2 if dy is None else dy
+            ok, p = widget.compute_point(win, Graphene.Point().init(x, y))
             k = win.get_surface().get_scale()
             return p.x * k, p.y * k
 
@@ -100,10 +102,10 @@ def main():
                 yield 50
             yield 300
 
-        def drag_from(widget):
+        def drag_from(widget, dx=None, dy=None):
             """Press on the widget, move, read the icon, cancel with Escape."""
             del icons[:]
-            x, y = at(widget)
+            x, y = at(widget, dx, dy)
             yield from run(lambda: inp.drag(x, y, x + 60, y + 120, release=False, hold=0.5))
             got = icons[-1] if icons else None
             yield from run(lambda: (inp.key(True, KEY_ESC), inp.key(False, KEY_ESC), inp.button(False)))
@@ -122,6 +124,9 @@ def main():
         yield 1000
         got = yield from drag_from(artist_row("Big Band"))
         check("artist", got, "Big Band")
+        # from the row's edge too, outside the text (user report 2026-12-08)
+        got = yield from drag_from(artist_row("Big Band").get_parent(), dx=3, dy=2)
+        check("artist, from the row's top-left edge", got, "Big Band")
         rows = win._album_rows()
         got = yield from drag_from(rows[0].header)
         check("album", got, rows[0].album.title)

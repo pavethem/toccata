@@ -93,10 +93,10 @@ def main():
         def labels():
             return [e[0] if e else "---" for e in entries[-1]]
 
-        def right_click(widget, name, x=None):
+        def right_click(widget, name, x=None, y=None):
             """Real right-click; checks the menu shows on the first one."""
             n = len(menus)
-            pos = at(widget, x)
+            pos = at(widget, x, y)
             yield from run(lambda: (inp.move(*pos), inp.button(True, BTN_RIGHT), inp.button(False, BTN_RIGHT)))
             check(f"{name}: first right-click opens a menu", len(menus) > n and menus[-1].get_visible(), True)
 
@@ -122,6 +122,15 @@ def main():
 
         def pl_select(name):
             win.pl_sel.set_selected([win.pl_names.get_string(i) for i in range(win.pl_names.get_n_items())].index(name))
+
+        # 0. right-click on a row's edge, outside the name's text (user report 2026-12-08:
+        # the label had margins, the row's edges had no menu)
+        pl_select("Evening")
+        yield 500
+        yield from right_click(pl_label("Mix").get_parent(), "playlist row's top-left edge", 3, 2)
+        check("edge menu is the playlist's", labels()[0], "Add to Queue")
+        menus[-1].popdown()
+        yield 300
 
         # 1. right-click on a playlist name does not show (load) it: menu for the whole playlist
         pl_select("Evening")

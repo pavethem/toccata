@@ -2450,6 +2450,7 @@ class PlaylistsPage:
         factory.connect("bind", self._bind_playlist_row)
         pl_view = Gtk.ListView(model=self.pl_sel, factory=factory)
         pl_view.add_css_class("navigation-sidebar")
+        pl_view.add_css_class("label-rows")  # the label fills the row (CSS .row-label)
         self.pl_view = pl_view
         self.pl_left = Gtk.Stack()
         # Type-ahead in both lists (typing jumps to a playlist / a track), as in the library.
@@ -2546,8 +2547,8 @@ class PlaylistsPage:
         return split
 
     def _setup_playlist_row(self, _factory, item):
-        label = Gtk.Label(xalign=0, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12,
-                          ellipsize=Pango.EllipsizeMode.END)
+        # the whole row, as in the artist list (drag and right-click on its edges)
+        label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["row-label"])
         label.playlist = None
         src = DragSource(actions=Gdk.DragAction.COPY)
         src.connect("prepare", lambda _s, _x, _y, lbl=label: self._drag_playlist(lbl.playlist))
@@ -3916,6 +3917,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         art_factory.connect("bind", self._bind_artist_row)
         art_view = Gtk.ListView(model=art_sel, factory=art_factory)
         art_view.add_css_class("navigation-sidebar")
+        art_view.add_css_class("label-rows")  # the label fills the row (CSS .row-label)
         art_sel.connect("selection-changed", self.on_artist_selected)
         self.art_sel = art_sel
 
@@ -5062,8 +5064,10 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         return Gdk.ContentProvider.new_for_value(value)
 
     def _setup_artist_row(self, _factory, item):
-        label = Gtk.Label(xalign=0, margin_top=8, margin_bottom=8, margin_start=12, margin_end=12,
-                          ellipsize=Pango.EllipsizeMode.END)
+        # padding, not margins, and no padding on the row (CSS .row-label): the label is
+        # the whole row, so its click, drag and right-click work anywhere on the row
+        # (user report 2026-12-08: Ctrl+click on a row's edge selected plainly)
+        label = Gtk.Label(xalign=0, ellipsize=Pango.EllipsizeMode.END, css_classes=["row-label"])
         label.artist = None
         src = DragSource(actions=Gdk.DragAction.COPY)
         src.connect("prepare", lambda _s, _x, _y, lbl=label: self._drag_artist(lbl.artist))
@@ -6997,6 +7001,9 @@ class App(Adw.Application):
                              " .song-row.now-playing { background-color: alpha(@accent_bg_color, 0.18); }"
                              " .album-list, .album-list > row { background: none; }"
                              " .album-list > row.album-selected { background-color: alpha(@accent_bg_color, 0.30); }"
+                             # artist and playlist lists: the label is the whole row (its gestures cover it)
+                             " .label-rows > row { padding: 0; }"
+                             " .row-label { padding: 8px 12px; }"
                              # artists added with Ctrl+click look like the list's selected one
                              " .navigation-sidebar > row.artist-chosen { background-color: alpha(currentColor, 0.1); }"
                              " .album-list row.track-selected { background-color: alpha(@accent_bg_color, 0.30); }"
