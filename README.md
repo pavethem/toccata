@@ -3,8 +3,7 @@
 # Toccata
 Toccata is a GTK4 / libadwaita port of [cantata](https://github.com/nullobsi/cantata) by CDrummond and maintained by nullobsi
 
-<img width="4096" height="2208" alt="screenshot" src="https://github.com/user-attachments/assets/88e827a3-2214-4d84-9299-638dd60cb0b9" />
-
+<img width="4096" height="2208" alt="screenshot" src="https://github.com/user-attachments/assets/28070fc8-273e-4dda-a0f5-a5eb310fa54d" />
 ## Installation
 ### 1. Dependencies (Arch)
     sudo pacman -S python-gobject gtk4 libadwaita python-mutagen
@@ -51,12 +50,12 @@ Some features I would not port from cantata, unless there is interest:
 ## Screenshots
 
 ### Tag editor
-<img width="4096" height="2208" alt="Tag editor" src="https://github.com/user-attachments/assets/600bbd53-1473-48fa-87ce-a79c37ed9300" />
+<img width="4096" height="2208" alt="tag editor" src="https://github.com/user-attachments/assets/cd919cc6-4d8f-4ce6-861d-25b00722f166" />
 
 ### Info view
-<img width="4096" height="2208" alt="Info view" src="https://github.com/user-attachments/assets/7d9299ad-5843-4041-b9c3-aec1f51f3619" />
+<img width="4096" height="2208" alt="info view" src="https://github.com/user-attachments/assets/f24c4994-cb1d-45a1-aa97-5d2da0e2f99d" />
 
 ### Cover browser
-<img width="2206" height="1368" alt="Cover browser" src="https://github.com/user-attachments/assets/58257c34-ba3d-4b79-b8b7-315a723ad7b5" />
+<img width="2206" height="1368" alt="cover browser" src="https://github.com/user-attachments/assets/36c7ee17-ec6f-44ee-9b3b-0a83bb04ce7e" />
 
 
