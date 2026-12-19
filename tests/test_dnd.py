@@ -1,13 +1,37 @@
 import itertools
 import unittest
 
-from toccata.dnd import apply_moves, drag_label, insert_index, line_y, plan_moves, track_name, tracks_label
+from toccata.dnd import apply_moves, drag_label, header_drag_ids, insert_index, line_y, plan_moves, track_name, tracks_label
 
 Q = list("abcdef")
 
 
 def result(moved, at, queue=Q):
     return apply_moves(queue, plan_moves(queue, moved, at))
+
+
+class TestHeaderDrag(unittest.TestCase):
+    Q = list("abcdefgh")
+
+    def test_unselected_album_moves_alone(self):
+        self.assertEqual(header_drag_ids(self.Q, list("bc"), list("bc"), []), list("bc"))
+        self.assertEqual(header_drag_ids(self.Q, list("bc"), list("bc"), list("ef")), list("bc"))
+
+    def test_selected_album_takes_the_whole_selection(self):
+        # albums bc and ef selected, header of ef dragged: both albums move, in queue order
+        self.assertEqual(header_drag_ids(self.Q, list("ef"), list("ef"), list("bcef")), list("bcef"))
+
+    def test_selection_with_loose_tracks(self):
+        self.assertEqual(header_drag_ids(self.Q, list("bc"), list("bc"), list("bcgh")), list("bcgh"))
+
+    def test_partly_selected_album_moves_alone(self):
+        self.assertEqual(header_drag_ids(self.Q, list("bcd"), list("bcd"), list("bg")), list("bcd"))
+
+    def test_hidden_tracks_of_the_album_still_move(self):
+        self.assertEqual(header_drag_ids(self.Q, list("bcd"), list("bd"), list("bdfg")), list("bcdfg"))
+
+    def test_album_with_nothing_shown_moves_alone(self):
+        self.assertEqual(header_drag_ids(self.Q, list("bc"), [], list("ef")), list("bc"))
 
 
 class TestPlanMoves(unittest.TestCase):

@@ -21,7 +21,7 @@ from .connection import ChangeBatcher, IdleWatcher, call_with_reconnect  # noqa:
 from .covers import (CoverFetcher, CoverWriteError, album_folders, cover_extension, cover_fit_rect,  # noqa: E402
                      existing_covers, preview_size, write_cover)
 from .folders import FolderProbe, folder_to_open  # noqa: E402
-from .dnd import drag_label, insert_index, line_y, plan_moves, tracks_label  # noqa: E402
+from .dnd import drag_label, header_drag_ids, insert_index, line_y, plan_moves, tracks_label  # noqa: E402
 from .layout import UserDragFilter, WindowMemory, centered_scroll, divider_key, divider_position  # noqa: E402
 from .library import (UNKNOWN, LibraryFetcher, merge_artists, fetch_db_stamp, fetch_genres, int_prefix, parse_genres, parse_prefixes,  # noqa: E402
                       sort_names)
@@ -5882,10 +5882,21 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         sel.set_selection(chosen, Gtk.Bitset.new_range(0, n))
 
     def drag_group(self, group):
+        """A drag of an album header. If the album is selected, the whole selection
+        moves with it (several albums selected: dragging one header used to move
+        only that album), as when dragging one of the selected tracks."""
         if group is None:
             return None
-        self._drag = ("queue", [s.data["id"] for s in self._queue_songs[group.start:group.end]])
-        return self._tag(group.title or tracks_label([s.data for s in self._queue_songs[group.start:group.end]]))
+        songs = self._queue_songs[group.start:group.end]
+        queue = self._queue_songs
+        ids = header_drag_ids([s.data["id"] for s in queue], [s.data["id"] for s in songs],
+                              [s.data["id"] for s in songs if self._song_visible(s)],
+                              [s.data["id"] for s in self._queue_selected()])
+        self._drag = ("queue", ids)
+        if len(ids) == len(songs):
+            return self._tag(group.title or tracks_label([s.data for s in songs]))
+        by_id = {s.data["id"]: s.data for s in queue}
+        return self._tag(tracks_label([by_id[i] for i in ids]))
 
     def _songs_for_row(self, song):
         """A row's own buttons act on the whole selection if the row is part of it."""

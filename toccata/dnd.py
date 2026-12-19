@@ -22,6 +22,21 @@ def plan_moves(queue_ids, moved_ids, insert_at):
     return moves
 
 
+def header_drag_ids(queue_ids, group_ids, shown_ids, selected_ids):
+    """Song ids a drag that starts on an album header carries. When the album is
+    part of the selection (all its shown tracks are selected: a click on a header
+    selects them), the whole selection goes with it, like dragging one of the
+    selected tracks; else just the album. Always the album's own tracks too (a
+    filter may hide some, they were always moved with it). In queue order."""
+    group, selected = set(group_ids), set(selected_ids)
+    shown = [i for i in shown_ids if i in group]
+    if shown and all(i in selected for i in shown):
+        wanted = selected | group
+    else:
+        wanted = group
+    return [i for i in queue_ids if i in wanted]
+
+
 def apply_moves(queue_ids, moves):
     """What the queue looks like after `moves` (used by the tests)."""
     current = list(queue_ids)
