@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.queuegroups import (queue_summary, arrow_animates, drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
+from toccata.queuegroups import (collapsed_marks, restore_collapsed, queue_summary, arrow_animates, drop_index, group_runs, header_title, layout, prune_collapsed, shown_row,
                                      track_title)
 
 
@@ -146,3 +146,36 @@ class TestQueueSummary(unittest.TestCase):
         self.assertEqual(queue_summary([{"duration": "65"}]), "1 Track (1:05)")
         self.assertEqual(queue_summary([{"file": "http://stream"}]), "1 Track")
         self.assertEqual(queue_summary([]), "")
+
+
+class TestCollapsedMemory(unittest.TestCase):
+    def songs(self, *albums):
+        out, i = [], 0
+        for artist, album in albums:
+            for _ in range(2):
+                i += 1
+                out.append({"id": str(i), "file": f"{artist}/{album}/{i}.flac", "albumartist": artist, "album": album})
+        return out
+
+    def test_marks_round_trip_into_new_song_ids(self):
+        old = group_runs(self.songs(("A", "x"), ("B", "y"), ("C", "z")))
+        marks = collapsed_marks(old, {old[0].head_id, old[2].head_id})
+        self.assertEqual(marks, [["album", "A", "x", 0], ["album", "C", "z", 0]])
+        new = group_runs([dict(s, id=str(100 + i)) for i, s in enumerate(self.songs(("A", "x"), ("B", "y"), ("C", "z")))])
+        self.assertEqual(restore_collapsed(new, marks), {new[0].head_id, new[2].head_id})
+
+    def test_the_same_album_queued_twice_is_told_apart(self):
+        groups = group_runs(self.songs(("A", "x"), ("B", "y"), ("A", "x")))
+        marks = collapsed_marks(groups, {groups[2].head_id})  # only the second copy
+        self.assertEqual(marks, [["album", "A", "x", 1]])
+        self.assertEqual(restore_collapsed(groups, marks), {groups[2].head_id})
+
+    def test_album_no_longer_in_the_queue_is_ignored(self):
+        groups = group_runs(self.songs(("A", "x")))
+        self.assertEqual(restore_collapsed(groups, [["album", "Z", "gone", 0]]), set())
+
+    def test_streams(self):
+        groups = group_runs([{"id": "1", "file": "http://radio/stream"}])
+        marks = collapsed_marks(groups, {"1"})
+        self.assertEqual(marks, [["stream", 0]])
+        self.assertEqual(restore_collapsed(groups, marks), {"1"})

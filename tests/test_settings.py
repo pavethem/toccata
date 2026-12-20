@@ -47,6 +47,15 @@ class TestPersistence(unittest.TestCase):
         self.assertTrue(st.load(self.path).queue_grouped)
         self.assertFalse(st._clean({"queue_grouped": "yes"}).queue_grouped)
 
+    def test_queue_collapsed_round_trips_and_drops_invalid_marks(self):
+        self.assertEqual(st.Settings().queue_collapsed, [])
+        marks = [["album", "A", "x", 0], ["stream", 1]]
+        st.save(st.Settings(queue_collapsed=marks), self.path)
+        self.assertEqual(st.load(self.path).queue_collapsed, marks)
+        bad = [["album", "A", "x", -1], ["album", "A", "x", True], "album", [1, 2], ["a", "b", "c", "d", 0], ["album", "A", "x", 0]]
+        self.assertEqual(st._clean({"queue_collapsed": bad}).queue_collapsed, [["album", "A", "x", 0]])
+        self.assertEqual(st._clean({"queue_collapsed": "x"}).queue_collapsed, [])
+
     def test_genre_round_trips_and_rejects_non_strings(self):
         st.save(st.Settings(genre="Acid Jazz"), self.path)
         self.assertEqual(st.load(self.path).genre, "Acid Jazz")

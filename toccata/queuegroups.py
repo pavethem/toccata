@@ -110,6 +110,30 @@ def prune_collapsed(collapsed, groups):
     return {h for h in collapsed if h in heads}
 
 
+def collapsed_marks(groups, collapsed):
+    """What to remember of the collapsed albums across runs. MPD's song ids do not
+    survive a restart, so a collapsed group is stored by its album key plus its
+    occurrence (0 for the first group with that key in the queue, 1 for the second
+    ...): [*key, n]. JSON-friendly lists."""
+    seen, marks = {}, []
+    for g in groups:
+        n = seen[g.key] = seen.get(g.key, -1) + 1
+        if g.head_id in collapsed:
+            marks.append([*g.key, n])
+    return marks
+
+
+def restore_collapsed(groups, marks):
+    """The head ids of the groups that `collapsed_marks` stored as collapsed."""
+    wanted = {(tuple(m[:-1]), m[-1]) for m in marks}
+    seen, heads = {}, set()
+    for g in groups:
+        n = seen[g.key] = seen.get(g.key, -1) + 1
+        if (g.key, n) in wanted:
+            heads.add(g.head_id)
+    return heads
+
+
 def layout(groups, collapsed):
     """Per queue position: (hidden, is_summary) for the given collapsed head ids."""
     out = []

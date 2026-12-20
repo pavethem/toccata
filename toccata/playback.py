@@ -42,6 +42,46 @@ class NowPlayingMarker:
         return changes
 
 
+class PlayStartTracker:
+    """Tells when a song *starts* playing, as opposed to merely still playing:
+    a new song while playing, or playback after a stop. Resuming from pause and
+    status refreshes of the same song are not starts. Used to open the collapsed
+    album of the song that starts, once, so collapsing the playing album by hand
+    sticks until the next song starts."""
+
+    def __init__(self, adopt_first=False):
+        self._started = None  # id of the song whose start was already handled
+        # adopt_first: a song that is already playing (or paused) when we first see
+        # the status, as at app start, was not just started: it is taken over, not reported
+        self._adopt = adopt_first
+
+    def reset(self):
+        self._started = None
+        self._adopt = False
+
+    def started(self, status, known):
+        """The song id that just started playing, else None. `known(songid)` says
+        whether the queue has that song yet: when it does not, the start is not
+        used up, and a later call (after the queue refresh) reports it."""
+        if "state" not in status:
+            return None  # no status yet (the queue was loaded first)
+        songid, state = now_playing(status)
+        if state == "":
+            self._started = None  # stopped: the next play is a start again
+            self._adopt = False
+            return None
+        if songid == self._started or not known(songid):
+            return None
+        if self._adopt:
+            self._adopt = False
+            self._started = songid
+            return None
+        if state != "play":
+            return None
+        self._started = songid
+        return songid
+
+
 def reuse_entries(old, new, make):
     """Queue entries for MPD's new queue `new` (song dicts): the old entry object
     is kept for every song with the same queue id and the same tags (its

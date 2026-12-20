@@ -1,6 +1,6 @@
 import unittest
 
-from toccata.playback import NowPlayingMarker, now_playing
+from toccata.playback import NowPlayingMarker, PlayStartTracker, now_playing
 
 
 class Song:
@@ -260,3 +260,75 @@ class TestDbReloadGate(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlayStart(unittest.TestCase):
+    def setUp(self):
+        self.t = PlayStartTracker()
+        self.ids = {"10", "11", "12"}
+
+    def started(self, state, songid):
+        return self.t.started({"state": state, "songid": songid}, self.ids.__contains__)
+
+    def test_first_play_is_a_start(self):
+        self.assertEqual(self.started("play", "10"), "10")
+
+    def test_same_song_still_playing_is_not_a_start_again(self):
+        self.started("play", "10")
+        self.assertIsNone(self.started("play", "10"))  # e.g. a status refresh, or a queue change
+
+    def test_next_song_is_a_start(self):
+        self.started("play", "10")
+        self.assertEqual(self.started("play", "11"), "11")
+
+    def test_resume_from_pause_is_not_a_start(self):
+        self.started("play", "10")
+        self.assertIsNone(self.started("pause", "10"))
+        self.assertIsNone(self.started("play", "10"))
+
+    def test_play_after_stop_is_a_start_again(self):
+        self.started("play", "10")
+        self.assertIsNone(self.started("stop", "10"))
+        self.assertEqual(self.started("play", "10"), "10")
+
+    def test_song_unknown_to_the_queue_is_reported_once_it_is_known(self):
+        self.assertIsNone(self.started("play", "99"))  # status arrived before the queue
+        self.ids.add("99")
+        self.assertEqual(self.started("play", "99"), "99")
+        self.assertIsNone(self.started("play", "99"))
+
+    def test_reset_forgets(self):
+        self.started("play", "10")
+        self.t.reset()
+        self.assertEqual(self.started("play", "10"), "10")
+
+    def test_no_status_yet_changes_nothing(self):
+        t = PlayStartTracker(adopt_first=True)
+        self.assertIsNone(t.started({}, self.ids.__contains__))
+        # ... so the adoption is still there for the first real status
+        self.assertIsNone(t.started({"state": "play", "songid": "10"}, self.ids.__contains__))
+
+    def test_adopt_first_takes_over_a_song_already_playing_at_start(self):
+        t = PlayStartTracker(adopt_first=True)
+        known = self.ids.__contains__
+        self.assertIsNone(t.started({"state": "play", "songid": "10"}, known))  # app opened mid-song
+        self.assertIsNone(t.started({"state": "play", "songid": "10"}, known))
+        self.assertEqual(t.started({"state": "play", "songid": "11"}, known), "11")  # the next one is a start
+
+    def test_adopt_first_paused_at_start_then_resume_is_not_a_start(self):
+        t = PlayStartTracker(adopt_first=True)
+        known = self.ids.__contains__
+        self.assertIsNone(t.started({"state": "pause", "songid": "10"}, known))
+        self.assertIsNone(t.started({"state": "play", "songid": "10"}, known))
+
+    def test_adopt_first_stopped_at_start_then_play_is_a_start(self):
+        t = PlayStartTracker(adopt_first=True)
+        known = self.ids.__contains__
+        self.assertIsNone(t.started({"state": "stop", "songid": "10"}, known))
+        self.assertEqual(t.started({"state": "play", "songid": "10"}, known), "10")
+
+    def test_adopt_first_waits_for_the_queue_to_know_the_song(self):
+        t = PlayStartTracker(adopt_first=True)
+        self.assertIsNone(t.started({"state": "play", "songid": "99"}, self.ids.__contains__))
+        self.ids.add("99")
+        self.assertIsNone(t.started({"state": "play", "songid": "99"}, self.ids.__contains__))

@@ -21,6 +21,7 @@ MAX_WINDOW = 20000  # ... and so are larger window sizes
 DEFAULT_COLLECTION = "Default"
 MAX_COLLECTION_NAME = 60
 MAX_COLLECTIONS = 50
+MAX_COLLAPSED_MARKS = 5000  # remembered collapsed queue albums (queuegroups.collapsed_marks)
 # What a collection remembers. The flat Settings fields with these names always
 # hold the values of the *active* collection.
 COLLECTION_FIELDS = ("host", "port", "password", "music_dir", "partition", "last_artist", "last_playlist")
@@ -64,6 +65,7 @@ class Settings:
     view: str = ""                   # left pane: "library" / "playlists" / "search"
     queue_grouped: bool = False      # queue grouped by album
     queue_compact: bool = False      # queue rows on one line (more of the queue fits)
+    queue_collapsed: list = field(default_factory=list)  # collapsed queue albums at quit (queuegroups.collapsed_marks)
     playlist_grouped: bool = True    # playlist tracks grouped by album (Playlists view)
     albums_sort: str = "added"       # Albums view: "added" / "artist" / "title" / "year"
     ignore_prefixes: list = field(default_factory=lambda: ["The"])  # sorted as "Beatles, The"
@@ -133,6 +135,9 @@ def _clean(data):
         v = data.get(key)
         if isinstance(v, bool):
             setattr(s, key, v)
+    v = data.get("queue_collapsed")
+    if isinstance(v, list):
+        s.queue_collapsed = [m for m in v[:MAX_COLLAPSED_MARKS] if _valid_collapsed_mark(m)]
     name = valid_collection_name(data.get("collection"))
     if name:
         s.collection = name
@@ -145,6 +150,13 @@ def _clean(data):
                 seen.add(c.name.casefold())
                 s.collections.append(c)
     return s
+
+
+def _valid_collapsed_mark(m):
+    """[\"album\", artist, album id or name, n] or [\"stream\", n]."""
+    return (isinstance(m, list) and 2 <= len(m) <= 4
+            and all(isinstance(x, str) and len(x) <= 500 for x in m[:-1])
+            and isinstance(m[-1], int) and not isinstance(m[-1], bool) and m[-1] >= 0)
 
 
 def valid_collection_name(name):

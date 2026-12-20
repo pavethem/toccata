@@ -28,7 +28,7 @@ from .library import (UNKNOWN, LibraryFetcher, merge_artists, fetch_db_stamp, fe
 from . import playlists as pllib  # noqa: E402
 from . import search as searchlib  # noqa: E402
 from .playback import (DbReloadGate, NowPlayingMarker, changed_range, db_update_job, db_update_text, entry_to_play,  # noqa: E402
-                       now_playing, play_options, reuse_entries)
+                       now_playing, play_options, reuse_entries, PlayStartTracker)
 from . import queuegroups  # noqa: E402
 from . import queuefilter  # noqa: E402
 from .queueundo import QueueHistory, restore_commands  # noqa: E402
@@ -3653,6 +3653,8 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self._cover_key = None
         self._idle = None
         self._now_marker = NowPlayingMarker()  # which queue entry is highlighted
+        self._play_start = PlayStartTracker(adopt_first=True)  # a song starting opens its collapsed album
+        self._collapsed_restore = True  # the first queue load re-collapses what was collapsed at the last quit
         self._queue_by_id = {}
         self._server_dialog = None  # the open Outputs/Partitions/Collections dialog
         self._lib_gen = 0            # bumped per (re)load of the artist list; older answers are ignored
@@ -4351,6 +4353,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self.collapsed_groups = set()
         self._queue_by_id = {}
         self._now_marker.reset()
+        self._play_start.reset()
         self.library_fetcher.shutdown()
         self.library_fetcher = self._new_library_fetcher()
         self.search_fetcher.shutdown()
@@ -4573,6 +4576,10 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         before = {id(s): s.hidden for s in songs if id(s) in old_ids}  # kept entries' collapse state
         self._queue_songs = songs
         self._queue_by_id = {s.data.get("id"): s for s in songs}
+        if self._collapsed_restore:  # once per run: afterwards albums removed and queued again start open
+            self._collapsed_restore = False
+            self.collapsed_groups |= queuegroups.restore_collapsed(
+                queuegroups.group_runs([s.data for s in songs]), self.settings.queue_collapsed)
         self._prepare_groups()  # before the splice, so the filter sees the right state
         self._queue_rows_changing()
         self._apply_queue_rows()
@@ -4582,6 +4589,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         for song in songs:
             if song.row is not None:
                 song.row.refresh_texts()
+        self._expand_playing_album()
         self._apply_marks()  # the new song objects start unmarked
         self._update_qfilter_count()
         self.queue_info.set_text(queuegroups.queue_summary([s.data for s in songs]))
@@ -4662,6 +4670,20 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
               f"rows inside view {inside}, top row at y={top if top is None else round(top)}, grouped {self._grouped}, "
               f"focus in queue {focus is not None and focus.is_ancestor(self.queue_view)}", file=sys.stderr)
 
+    def _expand_playing_album(self):
+        """When a song starts playing (a new one, or play after a stop), open its
+        album if it is collapsed. Only at the start: an album the user collapses
+        while its song plays stays closed until the next song starts. Called after
+        both status and queue refreshes, so a song that is played right after it
+        was queued is handled once the queue knows it."""
+        songid = self._play_start.started(self.status or {}, self._queue_by_id.__contains__)
+        song = self._queue_by_id.get(songid) if songid is not None else None
+        if song is None or song.group is None or song.group.head_id not in self.collapsed_groups:
+            return
+        self.collapsed_groups.discard(song.group.head_id)
+        self._prepare_groups()
+        self._regroup_visible()
+
     def _apply_marks(self):
         """Highlight the queue entry that is playing or paused (and only that one)."""
         if not self.highlight:
@@ -4700,6 +4722,7 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
             self.vol.handler_block_by_func(self.on_volume)
             self.vol.set_value(int(st["volume"]))
             self.vol.handler_unblock_by_func(self.on_volume)
+        self._expand_playing_album()
         self._apply_marks()
         self._tick()
         self._notify_desktop()
@@ -4918,6 +4941,12 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self.cover_preview.unparent()  # a popover must not outlive its parent widget
         if WindowMemory.capture(self.settings, *self._window_geometry()):
             self._schedule_flush()
+        if not self._collapsed_restore:  # (a queue was loaded this run; else keep what was saved)
+            marks = queuegroups.collapsed_marks(
+                queuegroups.group_runs([s.data for s in self._queue_songs]), self.collapsed_groups)
+            if marks != self.settings.queue_collapsed:
+                self.settings.queue_collapsed = marks
+                self._schedule_flush()
         self._stop_idle()
         self.cover_loader.shutdown()
         self.player_cover_loader.shutdown()
