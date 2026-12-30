@@ -3778,10 +3778,13 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
 
     # -- UI ------------------------------------------------------------------
     def _build_ui(self):
-        self.toast = Adw.ToastOverlay()
         toolbar = Adw.ToolbarView()
-        self.toast.set_child(toolbar)
-        self.set_content(self.toast)
+        self.set_content(toolbar)
+        # libadwaita draws a toast at the bottom of its ToastOverlay, and that would cover the
+        # player bar or the panes' bottom bars. So the ToastOverlay has no child and is only as
+        # big as the toast (it measures its toasts; halign CENTER keeps clicks beside the toast
+        # reaching the window), and is laid over the top of the content, below the header bar.
+        self.toast = Adw.ToastOverlay(halign=Gtk.Align.CENTER, valign=Gtk.Align.START)
 
         header = Adw.HeaderBar()
         self.title_widget = Adw.WindowTitle(title="Toccata", subtitle="")
@@ -4092,7 +4095,9 @@ class Window(SearchPage, PlaylistsPage, AlbumsPage, Adw.ApplicationWindow):
         self.main_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
         self.main_stack.add_named(main_split, "main")
         self.main_stack.add_named(self.info_view, "info")
-        toolbar.set_content(self.main_stack)
+        content = Gtk.Overlay(child=self.main_stack)
+        content.add_overlay(self.toast)
+        toolbar.set_content(content)
         toolbar.add_bottom_bar(self._build_player_bar())
 
     def _on_view_changed(self, *_):
