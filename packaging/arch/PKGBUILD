@@ -2,7 +2,7 @@
 # Built from the local source tree: run ./make-package.sh (it makes the tarball
 # and the checksum, then calls makepkg).
 pkgname=toccata
-pkgver=1.0.15
+pkgver=1.0.16
 pkgrel=1
 pkgdesc="GTK4/libadwaita MPD client with Cantata-style tag editing"
 arch=(any)
@@ -10,7 +10,7 @@ license=(GPL-2.0-or-later)
 depends=(python python-gobject gtk4 'libadwaita>=1.5' python-mutagen)
 optdepends=('mpd: a local music server to connect to')
 source=("$pkgname-$pkgver.tar.gz")
-sha256sums=('1e250b659e38f6ae981918207a12f2475e49c354290fe5fc50768695f81752da')
+sha256sums=('8ca4d5825c1addd6931840c013fea83c01e001e9df82a3fb97a27f27febc1524')
 
 check() {
     cd "$pkgname-$pkgver"
